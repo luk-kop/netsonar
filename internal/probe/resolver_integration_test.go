@@ -69,6 +69,7 @@ func newMockDNSListener(t *testing.T) *mockDNSListener {
 // resolver is wired into the TCP probe's DNS phase. The mock receives the
 // query for the hostname target.
 func TestTCPProber_HonorsTargetDNSResolver(t *testing.T) {
+	t.Parallel()
 	mock := newMockDNSListener(t)
 	defer mock.cleanup()
 
@@ -96,6 +97,7 @@ func TestTCPProber_HonorsTargetDNSResolver(t *testing.T) {
 // TestICMPProber_HonorsTargetDNSResolver verifies that the resolver
 // override is wired into the ICMP probe's pre-resolution.
 func TestICMPProber_HonorsTargetDNSResolver(t *testing.T) {
+	t.Parallel()
 	mock := newMockDNSListener(t)
 	defer mock.cleanup()
 
@@ -123,6 +125,7 @@ func TestICMPProber_HonorsTargetDNSResolver(t *testing.T) {
 // TestMTUProber_HonorsTargetDNSResolver mirrors the ICMP test for MTU
 // probes, which share the resolveIPv4 helper.
 func TestMTUProber_HonorsTargetDNSResolver(t *testing.T) {
+	t.Parallel()
 	mock := newMockDNSListener(t)
 	defer mock.cleanup()
 
@@ -154,6 +157,7 @@ func TestMTUProber_HonorsTargetDNSResolver(t *testing.T) {
 // override is wired into the TLS cert probe's TCP dial step. We use a
 // hostname target so the dial requires DNS resolution.
 func TestTLSCertProber_HonorsTargetDNSResolver(t *testing.T) {
+	t.Parallel()
 	mock := newMockDNSListener(t)
 	defer mock.cleanup()
 
@@ -181,6 +185,7 @@ func TestTLSCertProber_HonorsTargetDNSResolver(t *testing.T) {
 // TestHTTPBodyProber_HonorsTargetDNSResolver mirrors the HTTP race test's
 // resolver assertion for body-validation probes.
 func TestHTTPBodyProber_HonorsTargetDNSResolver(t *testing.T) {
+	t.Parallel()
 	mock := newMockDNSListener(t)
 	defer mock.cleanup()
 
@@ -219,6 +224,7 @@ func TestHTTPBodyProber_HonorsTargetDNSResolver(t *testing.T) {
 // which goes through a separate code path from the direct HTTPProber probe
 // and is not otherwise exercised by the race or direct-path tests.
 func TestHTTPProber_ProxyPath_HonorsTargetDNSResolver(t *testing.T) {
+	t.Parallel()
 	mock := newMockDNSListener(t)
 	defer mock.cleanup()
 

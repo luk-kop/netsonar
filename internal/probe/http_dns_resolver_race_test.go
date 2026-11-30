@@ -134,6 +134,7 @@ func TestHTTPBodyProber_ConcurrentProbesNoRace(t *testing.T) {
 // but that is fine — we are asserting on the *path* taken (resolver was
 // consulted), not on probe success.
 func TestHTTPProber_PerCallResolverWiredIntoTransport(t *testing.T) {
+	t.Parallel()
 	// Bind a UDP socket on loopback. Any DNS query routed here is
 	// recorded in `observedQueries`. We do not respond, so the lookup
 	// fails after the resolver's internal retry budget — exactly what

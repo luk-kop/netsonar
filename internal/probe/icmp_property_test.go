@@ -93,6 +93,7 @@ func genICMPScenario() gopter.Gen {
 //
 // **Validates: Requirements 8.2, 15.3**
 func TestPropertyICMPPacketLossRange(t *testing.T) {
+	t.Parallel()
 	parameters := gopter.DefaultTestParameters()
 	parameters.MinSuccessfulTests = 200
 	parameters.MaxSize = 50
