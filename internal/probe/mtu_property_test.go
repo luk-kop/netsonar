@@ -108,6 +108,10 @@ func TestPropertyMTUPathMTUDomain(t *testing.T) {
 	parameters := gopter.DefaultTestParameters()
 	parameters.MinSuccessfulTests = 200
 	parameters.MaxSize = 50
+	if testing.Short() {
+		// Each case waits on real network timeouts; keep short mode fast.
+		parameters.MinSuccessfulTests = 10
+	}
 	properties := gopter.NewProperties(parameters)
 
 	properties.Property("MTU PathMTU is always -1 or sizes[i]+28 with correct invariants", prop.ForAll(

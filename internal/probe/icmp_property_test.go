@@ -96,6 +96,10 @@ func TestPropertyICMPPacketLossRange(t *testing.T) {
 	parameters := gopter.DefaultTestParameters()
 	parameters.MinSuccessfulTests = 200
 	parameters.MaxSize = 50
+	if testing.Short() {
+		// Each case waits on real network timeouts; keep short mode fast.
+		parameters.MinSuccessfulTests = 10
+	}
 	properties := gopter.NewProperties(parameters)
 
 	properties.Property("ICMP PacketLoss is always in [0.0, 1.0] with correct invariants", prop.ForAll(
