@@ -24,14 +24,6 @@ go.work.sum
 /agent
 bin/
 
-# PKI — generated offline, never committed
-pki/
-
-# Lab — generated files (certs, client config)
-lab/openvpn-data/
-lab/client.ovpn
-lab/aws.env
-
 # Editor/IDE
 .idea/
 .vscode/
