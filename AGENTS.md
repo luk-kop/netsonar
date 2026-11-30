@@ -6,14 +6,14 @@ NetSonar is a Go network-probing agent. The executable entry point is `cmd/agent
 
 ## Build, Test, and Development Commands
 
-Use the Go version declared in `go.mod` (currently 1.27.1).
+Use the Go version declared in `go.mod` (currently 1.27.4).
 
 - `make build` creates the static binary at `bin/netsonar` with version metadata.
 - `make run` runs the CLI help locally.
 - `make test` runs all Go tests; `make test-short` skips long-running cases.
 - `make test-race` enables the race detector; `make test-pbt` runs property tests.
 - `go test -tags integration ./...` runs integration-tagged tests.
-- `make lint`, `make vet`, and `make fmt` apply the repository’s static checks and formatting.
+- `make lint`, `make vet`, and `make fmt` apply the repository's static checks and formatting.
 - `make all` runs formatting, vetting, linting, tests, and a build.
 - `make lab-e2e` runs the Docker E2E suite; `make lab-dev` starts the local Prometheus/Grafana stack.
 
