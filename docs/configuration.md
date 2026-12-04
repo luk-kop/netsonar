@@ -260,7 +260,15 @@ flowchart TD
 - `proxies.<name>.url` must be `http://host[:port]` or `https://host[:port]`; URL userinfo, path including `/`, query, fragment, invalid ports, relative URLs, and non-HTTP schemes are rejected
 - Proxy auth uses `username`, `username_env`, or `username_file` plus `password_env` or `password_file`; inline `password` and URL userinfo are not supported
 - `proxies.<name>.tls_skip_verify` controls TLS verification for an HTTPS proxy endpoint only. `probe_opts.tls_skip_verify` applies to target TLS.
-- `mtu_retries` must be ≥ 1 when specified
+- `mtu_retries` must be ≥ 1 when specified; it counts total attempts including the first, and only timeouts are retried
 - `mtu_per_attempt_timeout` must be > 0 and ≤ `timeout` when specified
-- `icmp_payload_sizes` values must be > 0
+- `icmp_payload_sizes` and `agent.default_icmp_payload_sizes` values must be between 1 and 65507 bytes (IPv4 maximum minus IP and ICMP headers)
 - `expected_min_mtu` must be > 0; defaults to `largest_payload + 28` when not set
+
+MTU timeout budgets are advisory: when an MTU target's effective `timeout` is below
+`(1 + len(icmp_payload_sizes)) × mtu_retries × mtu_per_attempt_timeout`, the agent
+logs a warning at startup and after an accepted reload. `netsonar -doctor` shows
+the same warning without failing the check. The budget excludes DNS and execution
+overhead; a shorter timeout risks an `inconclusive` result, but many probes finish
+earlier. Defaults and probe scheduling are unchanged. See
+[MTU probe timing](mtu-pmtud.md#impact-on-probe-timing).

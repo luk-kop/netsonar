@@ -3134,3 +3134,43 @@ targets:
 		})
 	}
 }
+
+func TestLoadConfig_ICMPPayloadSizeUpperBound(t *testing.T) {
+	for _, source := range []string{"target", "agent"} {
+		for _, size := range []int{65507, 65508} {
+			t.Run(fmt.Sprintf("%s/%d", source, size), func(t *testing.T) {
+				agentOpts := ""
+				targetOpts := ""
+				if source == "agent" {
+					agentOpts = fmt.Sprintf("  default_icmp_payload_sizes: [%d, 1472]\n", size)
+				} else {
+					targetOpts = fmt.Sprintf("    probe_opts:\n      icmp_payload_sizes: [%d, 1472]\n", size)
+				}
+				yaml := fmt.Sprintf(`agent:
+  default_interval: 300s
+%stargets:
+  - name: mtu-boundary
+    address: 127.0.0.1
+    probe_type: mtu
+    timeout: 45s
+%s`, agentOpts, targetOpts)
+				cfg, err := LoadConfig(writeConfigFile(t, yaml))
+				if size > 65507 {
+					if err == nil || !strings.Contains(err.Error(), "must be <= 65507") {
+						t.Fatalf("error = %v, want payload upper-bound error", err)
+					}
+					if source == "agent" && !strings.Contains(err.Error(), "agent: default_icmp_payload_sizes") {
+						t.Fatalf("error = %v, want agent-level validation error", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("valid maximum payload rejected: %v", err)
+				}
+				if opts := cfg.Targets[0].ProbeOpts; opts.ICMPPayloadSizes[0] != 65507 || opts.ExpectedMinMTU != 65535 {
+					t.Fatalf("unexpected effective MTU options: %+v", opts)
+				}
+			})
+		}
+	}
+}

@@ -3,14 +3,51 @@
 package probe
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
+
+func TestPollTimeout_RoundsUp(t *testing.T) {
+	tests := []struct {
+		name        string
+		remaining   time.Duration
+		noDeadline  bool
+		wantTimeout int
+		wantExpired bool
+	}{
+		{name: "no_deadline", noDeadline: true, wantTimeout: 200},
+		{name: "expired", remaining: -time.Millisecond, wantExpired: true},
+		{name: "sub_millisecond", remaining: 500 * time.Microsecond, wantTimeout: 1},
+		{name: "one_millisecond", remaining: time.Millisecond, wantTimeout: 1},
+		{name: "fractional_milliseconds", remaining: 1500 * time.Microsecond, wantTimeout: 2},
+		{name: "capped", remaining: time.Second, wantTimeout: 200},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Freeze time so scheduler delays cannot expire a sub-millisecond deadline.
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.Background()
+				if !tt.noDeadline {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithDeadline(ctx, time.Now().Add(tt.remaining))
+					defer cancel()
+				}
+				timeout, expired := pollTimeout(ctx)
+				if timeout != tt.wantTimeout || expired != tt.wantExpired {
+					t.Fatalf("pollTimeout = (%d, %t), want (%d, %t)", timeout, expired, tt.wantTimeout, tt.wantExpired)
+				}
+			})
+		})
+	}
+}
 
 func TestClassifyMTUErrorQueueMessage(t *testing.T) {
 	const seq = 1472

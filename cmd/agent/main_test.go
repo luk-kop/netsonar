@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"netsonar/internal/config"
 	"netsonar/internal/metrics"
 	"netsonar/internal/probe"
+	"netsonar/internal/scheduler"
 )
 
 func TestParseLogLevel(t *testing.T) {
@@ -251,4 +253,77 @@ func TestNewProber_PanicsForUnknownProbeType(t *testing.T) {
 		Address:   "example.com:443",
 		ProbeType: config.ProbeType("bogus"),
 	})
+}
+
+func TestLogConfigWarnings(t *testing.T) {
+	originalDefault := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(originalDefault) })
+	var output bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	cfg := &config.Config{Targets: []config.TargetConfig{{
+		Name: "mtu-budget", ProbeType: config.ProbeTypeMTU, Timeout: 30 * time.Second,
+		ProbeOpts: config.ProbeOptions{
+			ICMPPayloadSizes:     config.DefaultICMPPayloadSizes,
+			MTURetries:           config.DefaultMTURetries,
+			MTUPerAttemptTimeout: config.DefaultMTUPerAttemptTimeout,
+		},
+	}}}
+	logConfigWarnings(cfg)
+	if got := output.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "conservative attempt budget 42s") || !strings.Contains(got, "mtu-budget") {
+		t.Fatalf("unexpected warning log: %s", got)
+	}
+}
+
+func TestHandleReload_MTUTimeoutWarnings(t *testing.T) {
+	originalDefault := slog.Default()
+	originalLevel := agentLogLevel.Level()
+	t.Cleanup(func() {
+		slog.SetDefault(originalDefault)
+		agentLogLevel.Set(originalLevel)
+	})
+	for _, scenario := range []string{"accepted", "rejected", "invalid"} {
+		t.Run(scenario, func(t *testing.T) {
+			data := `agent:
+  default_interval: 300s
+  default_timeout: 30s
+  log_level: warn
+targets:
+  - name: mtu-budget
+    address: 127.0.0.1
+    probe_type: mtu
+`
+			if scenario == "invalid" {
+				data = "targets: ["
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: agentLogLevel})))
+			// Accepted reload must apply the new warn level before logging warnings.
+			configureLogger("warn")
+			if scenario == "accepted" {
+				configureLogger("error")
+			}
+			startup := startupSettings{logFormat: "text", listenAddr: ":9275", metricsPath: "/metrics"}
+			if scenario == "rejected" {
+				startup.logFormat = "json"
+			}
+			exporter := metrics.NewMetricsExporter(nil, metrics.ExporterOptions{})
+			sched := scheduler.New(exporter, newProber)
+			// Exercise reload without starting any real network probes.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			handleReload(ctx, path, sched, exporter, startup)
+			sched.Stop()
+			wantWarnings := 0
+			if scenario == "accepted" {
+				wantWarnings = 1
+			}
+			if got := strings.Count(output.String(), "conservative attempt budget 42s"); got != wantWarnings {
+				t.Fatalf("warnings = %d, want %d; logs: %s", got, wantWarnings, output.String())
+			}
+		})
+	}
 }

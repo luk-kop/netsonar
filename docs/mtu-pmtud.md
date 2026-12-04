@@ -98,7 +98,7 @@ flowchart TD
     LOOP(Pick next size from list<br/>descending order):::loop
     SEND(Send ICMP echo with DF set<br/>up to mtu_retries attempts):::process
     RESULT{Response?}:::check
-    SUCCESS(Path MTU =<br/>payload + 28<br/>state = ok):::success
+    SUCCESS(Path MTU =<br/>payload + 28<br/>state = ok or degraded<br/>based on expected_min_mtu):::success
     TOO_LARGE(Size too large<br/>or timeout —<br/>try next smaller):::loop
     UNREACH(state = unreachable<br/>detail = destination_unreachable):::failure
     ALL_FAIL(All sizes failed<br/>state = degraded):::failure
@@ -136,7 +136,7 @@ The agent's `mtu` probe:
 - sends a small ICMP echo sanity check before MTU tests,
 - sends ICMP echo requests with configured payload sizes,
 - tests sizes in descending order,
-- retries each sanity and MTU attempt according to `mtu_retries`,
+- retries only timed-out sanity and MTU requests, up to `mtu_retries` total attempts per size (including the first),
 - stops at the first successful echo reply,
 - reports the successful payload plus 28 bytes as the largest confirmed MTU.
 
@@ -313,7 +313,7 @@ sequenceDiagram
     R--xR: Cannot forward without fragmentation
     R->>FW: ICMP Dest Unreachable (code 4)
     FW--xFW: Drops ICMP
-    Note right of A: No reply — waits full timeout (2s × 3 retries)
+    Note right of A: No reply — waits full timeout (2s × 3 attempts)
     Note right of A: Status: timeout
 
     Note over A,T: Attempt 2 — still too large, same result
@@ -340,9 +340,21 @@ Symptoms can include:
 
 ### Impact on Probe Timing
 
-When ICMP code 4 messages are lost, the probe cannot distinguish "too large" from "no reply". Each oversized payload must wait for the full per-attempt timeout multiplied by the retry count before the probe moves on to the next smaller size.
+When ICMP code 4 messages are lost, the probe cannot distinguish "too large" from "no reply". Each oversized payload must wait for the full per-attempt timeout multiplied by the total attempt count before the probe moves on to the next smaller size.
 
 With default settings (`mtu_per_attempt_timeout: 2s`, `mtu_retries: 3`), each failing size costs up to 6 seconds. If four out of six configured sizes are too large for the path, that is 24 seconds of timeouts before the probe reaches a working size. If the target's global `timeout` is shorter than the accumulated wait, the probe will be cut short and report `state="degraded", detail="inconclusive"` instead of confirming the actual path MTU.
+
+A conservative packet-attempt budget is:
+
+```text
+(1 + len(icmp_payload_sizes)) × mtu_retries × mtu_per_attempt_timeout
+```
+
+Allow additional time for DNS resolution and execution overhead. With the default six sizes, three attempts, and 2s per attempt, this budget is 42s; `timeout: 45s` leaves some headroom. A smaller timeout risks an `inconclusive` result, but many probes finish much sooner. Confirmed fragmentation-needed and local message-too-large errors are not retried.
+
+The agent emits one warning per affected target at startup and after each accepted configuration reload when the effective `timeout` is below this budget. `netsonar -doctor` reports the same condition as `WARN`, which does not make the diagnostic result fail. Warning logs follow `agent.log_level`. The calculation uses inherited and target-specific settings; it does not change `timeout` or `interval`, and DNS resolution and execution overhead are excluded. A timeout equal to the budget does not trigger a warning, but still leaves no headroom for that overhead.
+
+This long run applies when the small sanity echo succeeds but larger packets disappear: the six size checks alone can consume 36s, plus the time spent on sanity. If all ICMP echoes are silently dropped, sanity exhausts its three attempts after about 6s and returns `unreachable` / `sanity_check_failed`, provided the global deadline has not expired first.
 
 To reduce this cost in environments where ICMP code 4 is known to be blocked:
 
@@ -434,9 +446,8 @@ The metric value is always `1`; the labels carry the diagnostic result.
 | `error` | `internal_error` | The prober hit an unexpected local error. | Socket setup, packet encoding, or other implementation/runtime error not covered by a more specific detail. |
 
 `probe_mtu_state{state, detail}` is the public diagnostic source of truth for MTU
-outcomes. Algorithm-level details such as fragmentation-needed hits, individual
-attempt timeouts, retries, and local EMSGSIZE events are internal probe behavior;
-use debug logs for that level of detail rather than Prometheus counters.
+outcomes. The probe result's error text provides additional failure context.
+Individual attempts and retries are not exposed as Prometheus counters or debug logs.
 
 The confirmed MTU is only as granular as the configured payload list. With the default list, the agent can distinguish 1500, 1420, 1400, 1300, 1200, and 1100 byte paths. It does not binary-search every possible MTU value.
 
@@ -449,8 +460,8 @@ The following table summarises which metric values are emitted for each MTU stat
 | `ok` | 1 | confirmed MTU (e.g. 1500) | `{state="ok", detail="..."}` = 1 | avg RTT from successful ICMP echoes | full probe duration |
 | `degraded` (below `expected_min_mtu`) | 0 | confirmed MTU (e.g. 1400) | `{state="degraded", detail="..."}` = 1 | avg RTT from successful ICMP echoes | full probe duration |
 | `degraded` (no size confirmed) | 0 | absent | `{state="degraded", detail="..."}` = 1 | avg RTT from sanity echo (if successful) | full probe duration |
-| `unreachable` | 0 | absent | `{state="unreachable", detail="..."}` = 1 | absent (no successful echoes) | full probe duration |
-| `error` | 0 | absent | `{state="error", detail="..."}` = 1 | absent (no successful echoes) | full probe duration |
+| `unreachable` | 0 | absent | `{state="unreachable", detail="..."}` = 1 | sanity RTT if sanity succeeded; otherwise absent | full probe duration |
+| `error` | 0 | absent | `{state="error", detail="..."}` = 1 | sanity RTT if sanity succeeded; otherwise absent | full probe duration |
 
 Key points:
 - `probe_mtu_bytes` is only present when at least one payload size was confirmed. Use `probe_mtu_state` to diagnose why it is absent.
@@ -472,7 +483,7 @@ targets:
     address: "api.example.internal"
     probe_type: mtu
     interval: 300s
-    timeout: 30s
+    timeout: 45s
 ```
 
 Use custom payload sizes:
@@ -483,7 +494,7 @@ targets:
     address: "10.10.20.30"
     probe_type: mtu
     interval: 300s
-    timeout: 30s
+    timeout: 45s
     probe_opts:
       icmp_payload_sizes: [1392, 1372, 1272, 1172, 1072, 972]
       expected_min_mtu: 1420
@@ -491,18 +502,20 @@ targets:
       mtu_per_attempt_timeout: 2s
 ```
 
-Payload sizes must be sorted in descending order. `expected_min_mtu` must not be larger than the largest tested MTU (`max(icmp_payload_sizes) + 28`). The agent stops at the first successful size.
+Payload sizes must be between 1 and 65507 bytes and sorted in descending order. `expected_min_mtu` must not be larger than the largest tested MTU (`max(icmp_payload_sizes) + 28`). The agent stops at the first successful size.
 
 ### Choosing `expected_min_mtu`
 
-Without `expected_min_mtu`, the probe reports `probe_success=1` as long as any payload size succeeds — even if path MTU drops from 1500 to 1100. Set `expected_min_mtu` to get alerted when MTU degrades below the expected value for a given network path:
+When `expected_min_mtu` is omitted, it defaults to the largest configured payload plus 28 bytes (1500 with the built-in sizes). Confirming a smaller size therefore reports `degraded` and `probe_success=0`. Set an explicit lower threshold if smaller confirmed MTUs are acceptable for the path:
 
 | Network path | Recommended `expected_min_mtu` | Reason |
 |---|---|---|
 | Same-region (direct) | 1500 | Standard Ethernet MTU |
 | Cross-region via WireGuard | 1420 | WireGuard overhead (80 bytes) |
 | Cross-region via IPsec/GRE | 1400 | Typical tunnel overhead |
-| Internet / unknown path | omit or 1200 | Conservative; avoids false alerts |
+| Internet / unknown path | 1200 (explicit) | Accepts confirmed MTUs down to 1200, a point in the default size list |
+
+The threshold is compared with the largest **confirmed checkpoint**, not the exact path MTU. To test a threshold `T` precisely, include payload `T - 28` in `icmp_payload_sizes`. For example, a path MTU of 1280 confirms only 1200 with the default list, so `expected_min_mtu: 1280` reports `degraded`; add payload `1252` to confirm 1280. A threshold need not match a checkpoint: a confirmed 1300 still satisfies a threshold of 1280.
 
 Common scenarios where `expected_min_mtu` catches real problems:
 - Routing change pushes traffic through a tunnel with lower MTU

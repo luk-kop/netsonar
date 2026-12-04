@@ -477,14 +477,14 @@ Path MTU is calculated as: `largest_successful_payload + 28` (20 bytes IP header
   address: "api-gw-int.example.com"
   probe_type: mtu
   interval: 300s
-  timeout: 30s
+  timeout: 45s
 
 # Override: test jumbo frames beyond standard Ethernet
 - name: "cvm-test-mo-mtu"
   address: "10.242.131.36"
   probe_type: mtu
   interval: 300s
-  timeout: 30s
+  timeout: 50s
   probe_opts:
     icmp_payload_sizes: [1600, 1472, 1392, 1372, 1272, 1172, 1072]
     expected_min_mtu: 1500
@@ -496,9 +496,9 @@ Path MTU is calculated as: `largest_successful_payload + 28` (20 bytes IP header
 
 | Option                    | Type     | Default                | Description                                                                                                                                          |
 |---------------------------|----------|------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `icmp_payload_sizes`      | `[]int`  | see precedence below   | ICMP echo payload sizes in bytes, tested largest-first with the IPv4 DF bit set. Must be sorted descending. See "Default Payload Sizes" below.       |
+| `icmp_payload_sizes`      | `[]int`  | see precedence below   | ICMP echo payload sizes in bytes, tested largest-first with the IPv4 DF bit set. Each value must be 1–65507, sorted descending. See "Default Payload Sizes" below.       |
 | `expected_min_mtu`        | int      | `largest_payload + 28` | Minimum acceptable path MTU in bytes. The probe reports `degraded` when the discovered MTU is below this threshold.                                  |
-| `mtu_retries`             | int      | `3`                    | Number of retries per payload size before giving up on that size.                                                                                    |
+| `mtu_retries`             | int      | `3`                    | Total attempts per size, including the first, for sanity and MTU checks. Only timeouts are retried; `1` means no retries.                                                                                    |
 | `mtu_per_attempt_timeout` | duration | `2s`                   | Per-attempt timeout for each ICMP echo request. Must be ≤ target `timeout`.                                                                          |
 
 ### Default Payload Sizes

@@ -108,6 +108,8 @@ var prometheusLabelRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 var DefaultICMPPayloadSizes = []int{1472, 1392, 1372, 1272, 1172, 1072}
 
 const (
+	// MaxICMPPayloadSize leaves room for the IPv4 and ICMP headers (20 + 8 bytes).
+	MaxICMPPayloadSize          = 65535 - 20 - 8
 	DefaultMTURetries           = 3
 	DefaultMTUPerAttemptTimeout = 2 * time.Second
 )

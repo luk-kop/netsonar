@@ -80,6 +80,10 @@ func RunWithOptions(configPath string, env Env, opts Options) Result {
 		result.TargetCounts[target.ProbeType]++
 	}
 	result.add("Config", "load config", Pass, fmt.Sprintf("targets=%d", len(cfg.Targets)), "")
+	for _, warning := range config.MTUTimeoutWarnings(cfg) {
+		result.add("MTU", "timeout budget", Warn, warning,
+			"Increase timeout (and interval if needed), or reduce the payload size list, mtu_retries, or mtu_per_attempt_timeout.")
+	}
 
 	checkProcess(&result, env)
 	checkListenAddr(&result, env, cfg.Agent.ListenAddr)

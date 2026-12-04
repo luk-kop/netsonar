@@ -83,14 +83,15 @@ type mtuProbeBackend interface {
 //
 // Postconditions:
 //   - result.PathMTU = largest_successful_payload + 28 (IP + ICMP headers)
-//   - If no payload size succeeds: result.PathMTU = -1 and result.Success = false
-//   - result.Success is true if at least one payload size succeeded
+//   - If no configured payload size succeeds: result.PathMTU = -1 and result.Success = false
+//   - result.Success requires a successful size and result.PathMTU >= expected_min_mtu
+//   - A confirmed PathMTU is retained even when below expected_min_mtu
 //   - result.ICMPAvgRTT is the average RTT across all successful ICMP echo replies
 //   - Tests are executed in descending order; stops at first success
 //   - All ICMP sockets are closed before returning
 //   - result.Error is non-empty when Success is false
 //
-// Loop invariant: all sizes[0..i-1] have failed (packet too large or unreachable)
+// Loop invariant: all sizes[0..i-1] have failed (packet too large or timeout)
 func (p *MTUProber) Probe(ctx context.Context, target config.TargetConfig) (result ProbeResult) {
 	start := time.Now()
 	defer func() { result.Duration = time.Since(start) }()
@@ -269,7 +270,7 @@ func (p *MTUProber) probeSmallICMPEchoWithRetries(
 		result := backend.probeSmallEcho(attemptCtx, dst, mtuSanityPayloadSize, mtuSanitySeq)
 		cancel()
 		attempts = append(attempts, result)
-		if result.status == mtuPayloadSuccess || result.status == mtuPayloadUnreachable || result.status == mtuPayloadError {
+		if result.status != mtuPayloadTimeout {
 			break
 		}
 		if ctx.Err() != nil {
@@ -293,7 +294,7 @@ func (p *MTUProber) probePayloadWithDFRetries(
 		result := backend.probePayloadWithDF(attemptCtx, dst, payloadSize, payloadSize)
 		cancel()
 		attempts = append(attempts, result)
-		if result.status == mtuPayloadSuccess || result.status == mtuPayloadUnreachable || result.status == mtuPayloadError {
+		if result.status != mtuPayloadTimeout {
 			break
 		}
 		if ctx.Err() != nil {

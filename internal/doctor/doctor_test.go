@@ -254,6 +254,7 @@ targets:
   - name: mtu-target
     address: 127.0.0.1
     probe_type: mtu
+    timeout: 18s # Keep this environment-only test at the attempt budget.
     probe_opts:
       icmp_payload_sizes: [1472, 1392]
       expected_min_mtu: 1400
@@ -356,4 +357,39 @@ func countSectionChecks(result Result, section string) int {
 		}
 	}
 	return count
+}
+
+func TestRunWithEnv_MTUTimeoutBudgetWarning(t *testing.T) {
+	for _, timeout := range []string{"30s", "42s", "45s"} {
+		t.Run(timeout, func(t *testing.T) {
+			path := writeDoctorConfig(t, `agent:
+  default_interval: 300s
+  default_timeout: `+timeout+`
+targets:
+  - name: mtu-budget
+    address: 127.0.0.1
+    probe_type: mtu
+`)
+			result := RunWithEnv(path, baseEnv())
+			if !result.OK() {
+				t.Fatalf("warning must not fail doctor: %+v", result.Checks)
+			}
+			count := 0
+			for _, check := range result.Checks {
+				if check.Section == "MTU" && check.Name == "timeout budget" {
+					count++
+					if check.Severity != Warn || !strings.Contains(check.Detail, `target "mtu-budget"`) || !strings.Contains(check.Detail, "budget 42s") || check.Hint == "" {
+						t.Errorf("unexpected timeout check: %+v", check)
+					}
+				}
+			}
+			want := 0
+			if timeout == "30s" {
+				want = 1
+			}
+			if count != want {
+				t.Fatalf("timeout budget warnings = %d, want %d", count, want)
+			}
+		})
+	}
 }

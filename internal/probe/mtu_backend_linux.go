@@ -212,7 +212,7 @@ func pollTimeout(ctx context.Context) (int, bool) {
 			timeout = remaining
 		}
 	}
-	return int(timeout.Milliseconds()), false
+	return int((timeout + time.Millisecond - 1) / time.Millisecond), false
 }
 
 func drainMTUErrorQueue(fd int, seq int) (mtuErrQueueEvent, bool) {
