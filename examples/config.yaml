@@ -211,7 +211,7 @@ targets:
     address: "api-gw-int.example.com"
     probe_type: mtu
     interval: 300s
-    timeout: 30s
+    timeout: 45s # Conservative default attempt budget is 42s, plus DNS/overhead.
     probe_opts:
       expected_min_mtu: 1500
       mtu_retries: 3

@@ -916,3 +916,103 @@ func TestAvgRTT(t *testing.T) {
 		})
 	}
 }
+
+func TestMTUProber_RetriesStopOnDefinitiveStatus(t *testing.T) {
+	tests := []struct {
+		name      string
+		statuses  []mtuPayloadStatus
+		wantCalls int
+	}{
+		{"too_large", []mtuPayloadStatus{mtuPayloadTooLarge}, 1},
+		{"local_too_large", []mtuPayloadStatus{mtuPayloadLocalTooLarge}, 1},
+		{"timeout", []mtuPayloadStatus{mtuPayloadTimeout}, 3},
+		{"success", []mtuPayloadStatus{mtuPayloadSuccess}, 1},
+		{"unreachable", []mtuPayloadStatus{mtuPayloadUnreachable}, 1},
+		{"error", []mtuPayloadStatus{mtuPayloadError}, 1},
+		{"timeout_then_too_large", []mtuPayloadStatus{mtuPayloadTimeout, mtuPayloadTooLarge}, 2},
+		{"timeout_then_local_too_large", []mtuPayloadStatus{mtuPayloadTimeout, mtuPayloadLocalTooLarge}, 2},
+		{"timeout_then_success", []mtuPayloadStatus{mtuPayloadTimeout, mtuPayloadSuccess}, 2},
+	}
+	for _, phase := range []string{"sanity", "payload"} {
+		for _, tt := range tests {
+			t.Run(phase+"/"+tt.name, func(t *testing.T) {
+				calls := 0
+				attempt := func(_ context.Context, size, _ int) mtuPayloadResult {
+					status := tt.statuses[min(calls, len(tt.statuses)-1)]
+					calls++
+					return mtuPayloadResult{status: status, payloadSize: size}
+				}
+				backend := &fakeMTUBackend{sanityFn: attempt, payloadFn: attempt}
+				prober := &MTUProber{backend: backend}
+				dst := &net.IPAddr{IP: net.IPv4(127, 0, 0, 1)}
+				var result mtuPayloadResult
+				if phase == "sanity" {
+					result = prober.probeSmallICMPEchoWithRetries(t.Context(), backend, dst, time.Second, 3)
+				} else {
+					result = prober.probePayloadWithDFRetries(t.Context(), backend, dst, 1472, time.Second, 3)
+				}
+				if calls != tt.wantCalls {
+					t.Fatalf("backend calls = %d, want %d", calls, tt.wantCalls)
+				}
+				if want := tt.statuses[len(tt.statuses)-1]; result.status != want {
+					t.Fatalf("status = %q, want %q", result.status, want)
+				}
+			})
+		}
+	}
+}
+
+func TestMTUProber_StepDownFailurePreservesSanityRTT(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     mtuPayloadStatus
+		err        error
+		wantState  string
+		wantDetail string
+	}{
+		{"unreachable", mtuPayloadUnreachable, nil, MTUStateUnreachable, MTUDetailDestinationUnreach},
+		{"error", mtuPayloadError, errors.New("socket failure"), MTUStateError, MTUDetailInternalError},
+		{"permission_denied", mtuPayloadError, os.ErrPermission, MTUStateError, MTUDetailPermissionDenied},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const sanityRTT = 5 * time.Millisecond
+			payloadCalls := 0
+			backend := &fakeMTUBackend{
+				sanityFn: func(context.Context, int, int) mtuPayloadResult {
+					return mtuPayloadResult{status: mtuPayloadSuccess, rtt: sanityRTT}
+				},
+				payloadFn: func(_ context.Context, size, _ int) mtuPayloadResult {
+					payloadCalls++
+					if payloadCalls == 1 {
+						return mtuPayloadResult{status: mtuPayloadTooLarge, payloadSize: size}
+					}
+					return mtuPayloadResult{status: tt.status, payloadSize: size, err: tt.err}
+				},
+			}
+			prober := &MTUProber{backend: backend}
+			target := config.TargetConfig{
+				Address: "127.0.0.1",
+				ProbeOpts: config.ProbeOptions{
+					ICMPPayloadSizes:     []int{1472, 1372, 1272},
+					ExpectedMinMTU:       1500,
+					MTURetries:           3,
+					MTUPerAttemptTimeout: time.Second,
+				},
+			}
+			result := prober.Probe(t.Context(), target)
+			if payloadCalls != 2 {
+				t.Fatalf("payload calls = %d, want 2", payloadCalls)
+			}
+			if result.MTUState != tt.wantState || result.MTUDetail != tt.wantDetail {
+				t.Fatalf("state/detail = %s/%s, want %s/%s", result.MTUState, result.MTUDetail, tt.wantState, tt.wantDetail)
+			}
+			if result.Success || result.PathMTU != -1 || result.Error == "" {
+				t.Fatalf("expected failure without confirmed MTU, got %+v", result)
+			}
+			if result.ICMPRepliesObserved != 1 || result.ICMPAvgRTT != sanityRTT {
+				t.Fatalf("ICMP replies/RTT = %d/%s, want 1/%s", result.ICMPRepliesObserved, result.ICMPAvgRTT, sanityRTT)
+			}
+		})
+	}
+}

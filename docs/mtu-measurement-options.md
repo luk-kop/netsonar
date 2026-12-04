@@ -108,14 +108,19 @@ checkpoints.
 - Result quality depends heavily on a hand-curated payload list.
 - It can under-report when all higher successful-but-untested values are skipped.
 
-With the current defaults, a full black-hole run can cost up to:
+When sanity succeeds but larger packets disappear, checking all six default
+checkpoints can cost up to:
 
 ```text
-6 checkpoints * 3 retries * 2s per attempt = 36s
+6 checkpoints * 3 attempts * 2s per attempt = 36s
 ```
 
-That can exceed a typical 30s target timeout, so timeout budgets and checkpoint
-lists must be chosen together.
+This excludes sanity, DNS resolution, and execution overhead. A conservative
+packet-attempt budget including sanity is `(1 + 6) * 3 * 2s = 42s`; a 45s target
+timeout leaves some headroom. A shorter timeout risks an `inconclusive` result.
+If all echoes disappear, sanity ends the probe after about 6s instead (unless
+the global deadline expires first). Timeout budgets and checkpoint lists must
+be chosen together.
 
 ### Risks
 
@@ -187,7 +192,7 @@ The probe budget must be explicit. For example, with `mtu_max_search_probes=8`,
 `mtu_retries=3`, and `mtu_per_attempt_timeout=2s`, a worst-case run can cost:
 
 ```text
-8 search probes * 3 retries * 2s per attempt = 48s
+8 search probes * 3 attempts * 2s per attempt = 48s
 ```
 
 That is worse than the current checkpoint worst case unless the strategy stops

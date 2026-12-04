@@ -72,6 +72,7 @@ func run() int {
 	}
 
 	setupLogger(cfg.Agent.LogLevel, cfg.Agent.LogFormat)
+	logConfigWarnings(cfg)
 
 	slog.Info("starting netsonar",
 		"version", version,
@@ -214,11 +215,18 @@ func handleReload(ctx context.Context, configPath string, sched *scheduler.Sched
 	sched.Reload(ctx, *newCfg)
 	configureLogger(newCfg.Agent.LogLevel)
 	updateAgentMetrics(exporter, newCfg)
+	logConfigWarnings(newCfg)
 
 	slog.Info("configuration reloaded successfully",
 		"targets", len(newCfg.Targets),
 		"config_hash", mustConfigHash(newCfg),
 	)
+}
+
+func logConfigWarnings(cfg *config.Config) {
+	for _, warning := range config.MTUTimeoutWarnings(cfg) {
+		slog.Warn(warning)
+	}
 }
 
 // shutdown performs graceful shutdown: cancel probe goroutines, drain the

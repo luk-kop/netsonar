@@ -58,6 +58,9 @@ func validate(cfg *Config, resolvers ...any) error {
 			if v <= 0 {
 				return fmt.Errorf("agent: default_icmp_payload_sizes[%d] = %d must be > 0", i, v)
 			}
+			if v > MaxICMPPayloadSize {
+				return fmt.Errorf("agent: default_icmp_payload_sizes[%d] = %d must be <= %d", i, v, MaxICMPPayloadSize)
+			}
 		}
 		for i := 1; i < len(cfg.Agent.DefaultICMPPayloadSizes); i++ {
 			if cfg.Agent.DefaultICMPPayloadSizes[i] >= cfg.Agent.DefaultICMPPayloadSizes[i-1] {
@@ -678,6 +681,9 @@ func validateICMPPayloadSizes(t TargetConfig) error {
 	for i, size := range sizes {
 		if size <= 0 {
 			return fmt.Errorf("target %q: icmp_payload_sizes values must be > 0 (found %d at index %d)", t.Name, size, i)
+		}
+		if size > MaxICMPPayloadSize {
+			return fmt.Errorf("target %q: icmp_payload_sizes values must be <= %d (found %d at index %d)", t.Name, MaxICMPPayloadSize, size, i)
 		}
 	}
 	if t.ProbeOpts.ExpectedMinMTU <= 0 {
