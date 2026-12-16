@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -105,14 +104,12 @@ func NewHTTPProber(tlsSkipVerify bool, followRedirects bool, proxyCfg *config.Re
 // fresh dial per request anyway, so the additional Transport/Client
 // structs add only tens of bytes per probe and avoid every concurrency
 // hazard a shared Transport would create around per-target settings.
-func (p *HTTPProber) newClient(resolver *net.Resolver) *http.Client {
+func (p *HTTPProber) newClient(dial tcpDialFunc) *http.Client {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
 		Proxy:             nil,
 		TLSClientConfig:   p.tlsConfig.Clone(),
-		DialContext: (&net.Dialer{
-			Resolver: resolver,
-		}).DialContext,
+		DialContext:       dial,
 	}
 
 	client := &http.Client{
@@ -164,7 +161,6 @@ func (p *HTTPProber) probeDirect(ctx context.Context, target config.TargetConfig
 	}
 
 	resolver := resolverFor(target.DNSResolver)
-	client := p.newClient(resolver)
 
 	// Phase timing anchors. Zero-valued times indicate the phase did not
 	// occur (e.g. tls_handshake on plain HTTP). httptrace callbacks may fire
@@ -177,6 +173,7 @@ func (p *HTTPProber) probeDirect(ctx context.Context, target config.TargetConfig
 		body = requestBodyReader(target.ProbeOpts.RequestBodyBytes)
 	}
 	reqCtx := httptrace.WithClientTrace(ctx, timings.trace())
+	client := p.newClient(timings.tcpDialer(reqCtx, resolver))
 
 	req, err := http.NewRequestWithContext(
 		reqCtx,

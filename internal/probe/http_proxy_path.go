@@ -122,21 +122,18 @@ func setupProxyPlainConn(
 	tlsSkipVerify bool,
 	resolver *net.Resolver,
 ) (net.Conn, proxyPhaseTrace, error) {
-	if resolver == nil {
-		resolver = net.DefaultResolver
-	}
 	proxyAddr := hostPortForURL(proxyURL)
 	phases := make(map[string]time.Duration, 2)
 	trace := proxyPhaseTrace{phases: phases}
 
-	d := net.Dialer{Resolver: resolver}
 	dialStart := time.Now()
-	conn, err := d.DialContext(ctx, "tcp", proxyAddr)
+	dial, err := dialTCPWithSplitPhases(ctx, resolver, proxyAddr)
 	dialEnd := time.Now()
 	addObservedPhase(phases, PhaseProxyDial, dialEnd, dialStart)
 	if err != nil {
 		return nil, trace, fmt.Errorf("proxy dial: %s", err.Error())
 	}
+	conn := dial.conn
 	trace.setupEnd = dialEnd
 
 	if proxyURL.Scheme == "https" {

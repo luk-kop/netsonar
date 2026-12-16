@@ -269,6 +269,8 @@ No `probe_opts` required.
 
 Emits `probe_phase_duration_seconds` with `phase="tcp_connect"`, plus `phase="dns_resolve"` for hostname targets.
 
+For hostnames with multiple addresses, each address family tries its addresses in resolver order, sharing the remaining probe time among its remaining addresses. The first family starts immediately. The other starts after 300 ms or as soon as the first family exhausts its addresses, whichever comes first. The first successful connection wins. The `tcp_connect` phase includes all elapsed time spent on these attempts, including the fallback delay. DNS and all connection attempts share one probe deadline.
+
 The TCP probe is intentionally connect-only: it opens a TCP connection and then
 stops. It does not perform a TLS handshake, send protocol payload bytes, wait
 for a banner, or read an application response. Because of that, TCP phase
@@ -276,6 +278,8 @@ breakdowns have no `tls_handshake`, `request_write`, `ttfb`, or `transfer`
 phases.
 
 ## HTTP/HTTPS
+
+Direct `http` and `http_body` probes use the [TCP address selection and timeout rules](#tcp). The `tcp_connect` phase covers all connection attempts for the reported hop.
 
 Full HTTP request with `httptrace` phase breakdown (DNS resolve, TCP connect, TLS handshake, request write, TTFB, transfer). For HTTPS targets, can optionally emit TLS certificate expiry metrics from the observed peer chain. Supports optional proxy routing via `proxy_name`.
 
@@ -662,6 +666,8 @@ Performs a TLS handshake and extracts certificate expiry from the observed peer 
 
 The reported expiry is based on the certificate chain observed by NetSonar from that network path. With a normal CONNECT proxy this is the origin chain. With TLS inspection, the observed chain may be proxy-issued; this is useful when the operational question is what workloads behind that proxy actually see.
 
+Direct TLS certificate probes use the same [multi-address connection behavior as TCP probes](#tcp).
+
 Direct probes emit `probe_phase_duration_seconds` with `phase="tcp_connect"` and `phase="tls_handshake"`, plus `phase="dns_resolve"` for hostname targets. Proxy-path probes emit `proxy_dial`, optional `proxy_tls` (for `https://` proxies), `proxy_connect`, and `tls_handshake` for the target handshake through the tunnel.
 
 ## HTTP Body Validation
@@ -795,7 +801,7 @@ Individual phase meaning when `proxy_name!=""`:
 
 | Phase            | What It Measures (`proxy_name!=""`) |
 |------------------|-------------------------------------------|
-| `proxy_dial`     | TCP dial to the proxy (includes proxy hostname DNS resolution) |
+| `proxy_dial`     | Proxy hostname resolution and all TCP connection attempts to the proxy, using the [TCP address selection and timeout rules](#tcp) |
 | `proxy_tls`      | TLS handshake with the proxy (only for `https://` proxies) |
 | `proxy_connect`  | CONNECT request write + proxy response read (only for HTTPS targets through a proxy) |
 | `tls_handshake`  | TLS handshake with the target through the tunnel (only for HTTPS targets) |

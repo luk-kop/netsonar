@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"sync"
 	"time"
 
 	"netsonar/internal/config"
@@ -294,7 +293,8 @@ func dialTCPWithSplitPhases(ctx context.Context, resolver *net.Resolver, address
 	}
 
 	result.tcpStart = time.Now()
-	conn, err := dialTCPHappyEyeballs(ctx, resolver, dialTargets)
+	dialer := net.Dialer{Resolver: resolver}
+	conn, err := dialTCPHappyEyeballs(ctx, dialer.DialContext, dialTargets)
 	result.tcpEnd = time.Now()
 	if err != nil {
 		return result, err
@@ -318,14 +318,16 @@ func joinDialTargets(ips []net.IPAddr, port string) []string {
 	return targets
 }
 
-func dialTCPHappyEyeballs(ctx context.Context, resolver *net.Resolver, dialTargets []string) (net.Conn, error) {
+type tcpDialFunc func(context.Context, string, string) (net.Conn, error)
+
+func dialTCPHappyEyeballs(ctx context.Context, dial tcpDialFunc, dialTargets []string) (net.Conn, error) {
 	if len(dialTargets) == 0 {
 		return nil, fmt.Errorf("no dial targets")
 	}
 
-	primaryTargets, fallbackTargets := splitDialFamilies(dialTargets)
-	if len(fallbackTargets) == 0 {
-		return dialTCPAddresses(ctx, resolver, primaryTargets)
+	primary, fallback := splitDialFamilies(dialTargets)
+	if len(fallback) == 0 {
+		return dialTCPAddresses(ctx, dial, primary)
 	}
 
 	dialCtx, cancel := context.WithCancel(ctx)
@@ -335,64 +337,60 @@ func dialTCPHappyEyeballs(ctx context.Context, resolver *net.Resolver, dialTarge
 		conn net.Conn
 		err  error
 	}
-
-	results := make(chan dialOutcome, 2)
-	var wg sync.WaitGroup
-	startWorker := func(targets []string, delay time.Duration) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if delay > 0 {
-				timer := time.NewTimer(delay)
-				defer timer.Stop()
-				select {
-				case <-dialCtx.Done():
-					results <- dialOutcome{err: dialCtx.Err()}
-					return
-				case <-timer.C:
-				}
+	results := make(chan dialOutcome)
+	run := func(targets []string) {
+		conn, err := dialTCPAddresses(dialCtx, dial, targets)
+		select {
+		case results <- dialOutcome{conn, err}:
+		case <-dialCtx.Done():
+			if conn != nil {
+				_ = conn.Close()
 			}
-			conn, err := dialTCPAddresses(dialCtx, resolver, targets)
-			results <- dialOutcome{conn: conn, err: err}
-		}()
-	}
-
-	startWorker(primaryTargets, 0)
-	startWorker(fallbackTargets, happyEyeballsFallbackDelay)
-
-	var lastErr error
-	for i := 0; i < 2; i++ {
-		outcome := <-results
-		if outcome.err == nil {
-			cancel()
-			go func(winner net.Conn) {
-				wg.Wait()
-				close(results)
-				for loser := range results {
-					if loser.conn != nil && loser.conn != winner {
-						_ = loser.conn.Close()
-					}
-				}
-			}(outcome.conn)
-			return outcome.conn, nil
 		}
-		lastErr = outcome.err
 	}
 
-	wg.Wait()
-	return nil, lastErr
+	go run(primary)
+	timer := time.NewTimer(happyEyeballsFallbackDelay)
+	defer timer.Stop()
+	startFallback := timer.C
+	var receivedFailure bool
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-startFallback:
+			go run(fallback)
+			startFallback = nil
+		case outcome := <-results:
+			if outcome.err == nil {
+				return outcome.conn, nil
+			}
+			if receivedFailure {
+				return nil, outcome.err
+			}
+			receivedFailure = true
+			if startFallback != nil {
+				go run(fallback)
+				startFallback = nil
+			}
+		}
+	}
 }
 
-func dialTCPAddresses(ctx context.Context, resolver *net.Resolver, targets []string) (net.Conn, error) {
-	if resolver == nil {
-		resolver = net.DefaultResolver
-	}
-	var (
-		d       = net.Dialer{Resolver: resolver}
-		lastErr error
-	)
-	for _, target := range targets {
-		conn, err := d.DialContext(ctx, "tcp", target)
+func dialTCPAddresses(ctx context.Context, dial tcpDialFunc, targets []string) (net.Conn, error) {
+	var lastErr error
+	for i, target := range targets {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		attemptCtx := ctx
+		cancel := context.CancelFunc(func() {})
+		if deadline, ok := ctx.Deadline(); ok && len(targets)-i > 1 {
+			budget := time.Until(deadline) / time.Duration(len(targets)-i)
+			attemptCtx, cancel = context.WithTimeout(ctx, budget)
+		}
+		conn, err := dial(attemptCtx, "tcp", target)
+		cancel()
 		if err == nil {
 			return conn, nil
 		}

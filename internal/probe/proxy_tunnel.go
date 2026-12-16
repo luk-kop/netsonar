@@ -44,21 +44,18 @@ type proxyTunnelResult struct {
 // Callers pass net.DefaultResolver (or BuildResolver("")) for the system
 // path, or BuildResolver("ip:port") to pin lookups to a specific server.
 func dialProxyTunnel(ctx context.Context, proxyURL *url.URL, tunnelDest string, proxyTLSSkipVerify bool, proxyAuthHeader string, resolver *net.Resolver) (proxyTunnelResult, error) {
-	if resolver == nil {
-		resolver = net.DefaultResolver
-	}
 	proxyAddr := hostPortForURL(proxyURL)
 	start := time.Now()
 	phases := make(map[string]time.Duration, 3)
 	result := proxyTunnelResult{phases: phases}
 
-	d := net.Dialer{Resolver: resolver}
-	proxyConn, err := d.DialContext(ctx, "tcp", proxyAddr)
+	dial, err := dialTCPWithSplitPhases(ctx, resolver, proxyAddr)
 	proxyDialDone := time.Now()
 	addObservedPhase(phases, PhaseProxyDial, proxyDialDone, start)
 	if err != nil {
 		return result, fmt.Errorf("proxy dial: %s", err.Error())
 	}
+	proxyConn := dial.conn
 
 	closeOnError := true
 	defer func() {
