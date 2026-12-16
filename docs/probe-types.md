@@ -269,6 +269,8 @@ No `probe_opts` required.
 
 Emits `probe_phase_duration_seconds` with `phase="tcp_connect"`, plus `phase="dns_resolve"` for hostname targets.
 
+For hostnames with multiple addresses, each address family tries its addresses in resolver order, sharing the remaining probe time among its remaining addresses. The first family starts immediately. The other starts after 300 ms or as soon as the first family exhausts its addresses, whichever comes first. The first successful connection wins. The `tcp_connect` phase includes all elapsed time spent on these attempts, including the fallback delay. DNS and all connection attempts share one probe deadline.
+
 The TCP probe is intentionally connect-only: it opens a TCP connection and then
 stops. It does not perform a TLS handshake, send protocol payload bytes, wait
 for a banner, or read an application response. Because of that, TCP phase
@@ -661,6 +663,8 @@ Performs a TLS handshake and extracts certificate expiry from the observed peer 
 | `proxy_name`       | string | `""`    | Route the TLS handshake through an HTTP CONNECT tunnel. The recorded chain is whatever NetSonar observes from that path.    |
 
 The reported expiry is based on the certificate chain observed by NetSonar from that network path. With a normal CONNECT proxy this is the origin chain. With TLS inspection, the observed chain may be proxy-issued; this is useful when the operational question is what workloads behind that proxy actually see.
+
+Direct TLS certificate probes use the same [multi-address connection behavior as TCP probes](#tcp).
 
 Direct probes emit `probe_phase_duration_seconds` with `phase="tcp_connect"` and `phase="tls_handshake"`, plus `phase="dns_resolve"` for hostname targets. Proxy-path probes emit `proxy_dial`, optional `proxy_tls` (for `https://` proxies), `proxy_connect`, and `tls_handshake` for the target handshake through the tunnel.
 
