@@ -74,22 +74,27 @@ func (p *ICMPProber) Probe(ctx context.Context, target config.TargetConfig) (res
 		result.PacketLoss = 1.0
 		return result
 	}
-	defer func() { _ = conn.Close() }()
-
-	// With udp4 the kernel assigns ICMP IDs per socket. We set icmpID=0
-	// in the outgoing Echo struct; the kernel overwrites it. Matching is
-	// done by Seq + peer — the kernel already filters replies per socket.
-	icmpID := 0
 
 	phases := result.Phases
-	result = runICMPEchoSequence(ctx, pingCount, pingInterval, func(ctx context.Context, seq int) (time.Duration, bool, error) {
-		return p.sendEcho(ctx, conn, dst, icmpID, seq)
-	})
+	result = probeICMPConn(ctx, conn, dst, pingCount, pingInterval)
 	if phases != nil {
 		result.Phases = phases
 	}
 
 	return result
+}
+
+// probeICMPConn owns conn for the entire sequence.
+func probeICMPConn(ctx context.Context, conn net.PacketConn, dst *net.IPAddr, count int, interval time.Duration) ProbeResult {
+	defer func() { _ = conn.Close() }()
+	// Closing the probe-owned socket also interrupts an in-flight read on reload or stop.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	return runICMPEchoSequence(ctx, count, interval, func(ctx context.Context, seq int) (time.Duration, bool, error) {
+		// The kernel assigns the ICMP ID on the unprivileged ping socket.
+		return sendEcho(ctx, conn, dst, 0, seq)
+	})
 }
 
 func runICMPEchoSequence(
@@ -118,7 +123,9 @@ func runICMPEchoSequence(
 			}
 		}
 
-		rtt, sent, err := sendEcho(ctx, seq)
+		attemptCtx, cancel := icmpAttemptContext(ctx, pingCount-seq, pingInterval)
+		rtt, sent, err := sendEcho(attemptCtx, seq)
+		cancel()
 		if sent {
 			actualSent++
 		}
@@ -159,6 +166,23 @@ func runICMPEchoSequence(
 	return result
 }
 
+// Reserve the gaps between the pings that can still fit, then share the rest
+// equally. Recalculate after every reply so later pings can use unused time.
+func icmpAttemptContext(ctx context.Context, remaining int, interval time.Duration) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok || remaining == 1 {
+		return ctx, func() {}
+	}
+	left := time.Until(deadline)
+	count := time.Duration(remaining)
+	if left > 0 && interval > 0 {
+		// Bound the count before multiplying to avoid duration overflow.
+		count = min(count, 1+(left-1)/interval)
+		left -= (count - 1) * interval
+	}
+	return context.WithTimeout(ctx, left/count)
+}
+
 func waitForPingInterval(ctx context.Context, interval time.Duration) bool {
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
@@ -179,9 +203,9 @@ func waitForPingInterval(ctx context.Context, interval time.Duration) bool {
 //
 // With udp4 sockets the kernel manages ICMP IDs and filters replies per
 // socket, so crosstalk with other ICMP traffic on the host is eliminated.
-func (p *ICMPProber) sendEcho(
+func sendEcho(
 	ctx context.Context,
-	conn *icmp.PacketConn,
+	conn net.PacketConn,
 	dst *net.IPAddr,
 	id, seq int,
 ) (rtt time.Duration, sent bool, err error) {
@@ -229,7 +253,7 @@ func (p *ICMPProber) sendEcho(
 			return 0, sent, ctx.Err()
 		}
 
-		n, cm, peer, err := conn.IPv4PacketConn().ReadFrom(readBuf)
+		n, peer, err := conn.ReadFrom(readBuf)
 		if err != nil {
 			return 0, sent, fmt.Errorf("read icmp: %w", err)
 		}
@@ -267,8 +291,6 @@ func (p *ICMPProber) sendEcho(
 		if peerIP == nil || !peerIP.Equal(dst.IP) {
 			continue
 		}
-
-		_ = cm
 
 		return elapsed, sent, nil
 	}

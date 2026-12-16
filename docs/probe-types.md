@@ -422,11 +422,13 @@ ICMP probes are IPv4-only in the current implementation. Literal IPv6 addresses 
 
 ### Sizing `target.timeout` for multi-ping sequences
 
-The full ICMP probe takes at least `(ping_count - 1) × ping_interval + Σ RTT`
-wall-clock seconds. The probe's context deadline is shared across all pings in
-the sequence, so set `target.timeout` with comfortable headroom over this
-minimum. If the deadline fires mid-sequence, only the early echoes complete
-and `ICMPRepliesObserved` ends up below `ping_count`. This affects two
+After DNS resolution, the probe reserves time for the intervals between
+remaining requests that can fit before the deadline. It shares the remaining
+reply time equally among those requests and recalculates after each attempt.
+For example, with 5 s left, three pings, and a 1 s interval, the first reply
+has a 1 s budget. If it times out, the next request can still run. A single
+ping uses the entire remaining timeout. Packet loss uses the number of
+requests actually sent; one reply is sufficient for probe success. This affects two
 metrics, both of which use **current-observation semantics** (see
 [docs/metrics.md](./metrics.md)):
 
