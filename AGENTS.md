@@ -6,7 +6,7 @@ NetSonar is a Go network-probing agent. The executable entry point is `cmd/agent
 
 ## Build, Test, and Development Commands
 
-Use the Go version declared in `go.mod` (currently 1.27.4).
+Use the Go version declared in `go.mod` (currently 1.27.5).
 
 - `make build` creates the static binary at `bin/netsonar` with version metadata.
 - `make run` runs the CLI help locally.
