@@ -279,6 +279,8 @@ phases.
 
 ## HTTP/HTTPS
 
+Direct `http` and `http_body` probes use the [TCP address selection and timeout rules](#tcp). The `tcp_connect` phase covers all connection attempts for the reported hop.
+
 Full HTTP request with `httptrace` phase breakdown (DNS resolve, TCP connect, TLS handshake, request write, TTFB, transfer). For HTTPS targets, can optionally emit TLS certificate expiry metrics from the observed peer chain. Supports optional proxy routing via `proxy_name`.
 
 The HTTP probe does not inspect response body content. It discards and reads at
@@ -799,7 +801,7 @@ Individual phase meaning when `proxy_name!=""`:
 
 | Phase            | What It Measures (`proxy_name!=""`) |
 |------------------|-------------------------------------------|
-| `proxy_dial`     | TCP dial to the proxy (includes proxy hostname DNS resolution) |
+| `proxy_dial`     | Proxy hostname resolution and all TCP connection attempts to the proxy, using the [TCP address selection and timeout rules](#tcp) |
 | `proxy_tls`      | TLS handshake with the proxy (only for `https://` proxies) |
 | `proxy_connect`  | CONNECT request write + proxy response read (only for HTTPS targets through a proxy) |
 | `tls_handshake`  | TLS handshake with the target through the tunnel (only for HTTPS targets) |

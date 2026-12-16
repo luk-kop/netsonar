@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -92,14 +91,12 @@ func NewHTTPBodyProber(tlsSkipVerify bool, followRedirects bool, proxyCfg *confi
 
 // newClient builds the *http.Client used for a single probe invocation.
 // See HTTPProber.newClient for rationale; the contract is identical.
-func (p *HTTPBodyProber) newClient(resolver *net.Resolver) *http.Client {
+func (p *HTTPBodyProber) newClient(dial tcpDialFunc) *http.Client {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
 		Proxy:             nil,
 		TLSClientConfig:   p.tlsConfig.Clone(),
-		DialContext: (&net.Dialer{
-			Resolver: resolver,
-		}).DialContext,
+		DialContext:       dial,
 	}
 
 	client := &http.Client{
@@ -158,7 +155,6 @@ func (p *HTTPBodyProber) probeDirect(ctx context.Context, target config.TargetCo
 	}
 
 	resolver := resolverFor(target.DNSResolver)
-	client := p.newClient(resolver)
 
 	// Phase timing anchors. Zero-valued times indicate the phase did not
 	// occur (e.g. tls_handshake on plain HTTP, or dns_resolve for literal
@@ -168,6 +164,7 @@ func (p *HTTPBodyProber) probeDirect(ctx context.Context, target config.TargetCo
 	timings := &httpTraceTimings{}
 
 	reqCtx := httptrace.WithClientTrace(ctx, timings.trace())
+	client := p.newClient(timings.tcpDialer(reqCtx, resolver))
 	req, err := http.NewRequestWithContext(reqCtx, method, target.Address, nil)
 	if err != nil {
 		result.Error = fmt.Sprintf("creating request: %s", err.Error())
