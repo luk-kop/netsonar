@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -776,11 +777,15 @@ func validateDNSServer(s string) error {
 	if s == "" {
 		return nil
 	}
-	if net.ParseIP(s) != nil {
+	// netip, unlike net.ParseIP, accepts IPv6 zones such as fe80::1%eth0.
+	if _, err := netip.ParseAddr(s); err == nil {
 		return nil // A bare IP uses port 53.
 	}
 	host, port, err := net.SplitHostPort(s)
-	if err != nil || net.ParseIP(host) == nil {
+	if err == nil {
+		_, err = netip.ParseAddr(host)
+	}
+	if err != nil {
 		return fmt.Errorf("probe_opts.dns_server %q must be an IP literal (e.g. \"8.8.8.8:53\"), not a hostname. Hostnames require pre-resolution which contaminates probe_dns_resolve_seconds with two lookups instead of one. If you need to probe a named server, resolve its IP once (e.g. with `dig +short`) and configure that IP directly", s)
 	}
 	portNum, err := strconv.ParseUint(port, 10, 16)

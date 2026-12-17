@@ -120,7 +120,15 @@ func resolveDNSRecords(ctx context.Context, server, name, queryType string) ([]s
 		return nil, errors.New("no valid DNS nameservers configured")
 	}
 
+	return lookupDNSSearch(ctx, name, qtype, cfg, servers, network)
+}
+
+// lookupDNSSearch tries each search candidate in order. Only a definitive
+// negative answer moves on to the next one: after a timeout or SERVFAIL, a
+// wildcard under a search domain could report success for a different name.
+func lookupDNSSearch(ctx context.Context, name string, qtype uint16, cfg *dns.ClientConfig, servers []string, network string) ([]string, error) {
 	var preferredErr error
+	exactTried := false
 	for _, candidate := range cfg.NameList(name) {
 		if isOnionName(candidate) {
 			preferredErr = errDNSOnion
@@ -133,8 +141,16 @@ func resolveDNSRecords(ctx context.Context, server, name, queryType string) ([]s
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if preferredErr == nil || strings.EqualFold(candidate, dns.Fqdn(name)) {
+		exact := strings.EqualFold(candidate, dns.Fqdn(name))
+		exactTried = exactTried || exact
+		if preferredErr == nil || exact {
 			preferredErr = err
+		}
+		if !errors.Is(err, errDNSNameError) && !errors.Is(err, errDNSNoData) {
+			if exactTried {
+				return nil, preferredErr // Prefer the error for the configured name.
+			}
+			return nil, err
 		}
 	}
 	return nil, preferredErr

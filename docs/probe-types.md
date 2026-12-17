@@ -136,7 +136,8 @@ override.
 `dns_server` (under `probe_opts`, only for `probe_type: dns`) must be either:
 
 - empty (`""`) — meaning "use system resolver to perform the query", or
-- an IP literal (`"8.8.8.8:53"`, `"8.8.8.8"` — port `:53` is auto-appended)
+- an IP literal (`"8.8.8.8:53"`, `"8.8.8.8"` — port `:53` is auto-appended).
+  Link-local IPv6 addresses may include a zone (`"[fe80::1%eth0]:53"`)
 
 **Hostnames are rejected** to keep `probe_dns_resolve_seconds` measurements
 honest — see "DNS probe caveats" below.
@@ -566,7 +567,7 @@ step where a resolver override could intervene.
   probe_type: dns
   timeout: 5s
   probe_opts:
-    dns_query_name: "rds-endpoint.eu-central-1.rds.amazonaws.com"
+    dns_query_name: "rds-endpoint.eu-central-1.rds.amazonaws.com."  # Trailing dot: skip search domains
     dns_query_type: A               # A, AAAA, or CNAME
     dns_server: ""                  # Custom resolver (optional, default: system resolver)
     dns_expected: []                # Expected IPs or CNAMEs (optional)
@@ -583,7 +584,9 @@ step where a resolver override could intervene.
 
 If `dns_query_name` is omitted, the target's `address` is used as the query name.
 
-When `dns_server` is set, the probe ignores `/etc/resolv.conf`. It queries the name exactly as configured, without appending `search` domains, so short names such as `intranet` must be written in full (`intranet.corp.local`). It makes up to 2 attempts with a 5-second timeout each, within the overall probe timeout, and starts with UDP. When `dns_server` is empty, the host's `search`, `ndots`, `attempts`, `timeout`, and `use-vc` settings apply. In that case a trailing dot (`db.example.com.`) prevents `search` domains from being appended.
+When `dns_server` is set, the probe ignores `/etc/resolv.conf`. It queries the name exactly as configured, without appending `search` domains, so short names such as `intranet` must be written in full (`intranet.corp.local`). It makes up to 2 attempts with a 5-second timeout each, within the overall probe timeout, and starts with UDP. When `dns_server` is empty, the host's `search`, `ndots`, `attempts`, `timeout`, and `use-vc` settings apply. For lookups NetSonar sends directly (CNAME queries, and the follow-up query after a negative A/AAAA answer), the next `search` candidate is tried only after NXDOMAIN or NODATA; a timeout, SERVFAIL, or other error ends the probe. With an empty `dns_server`, a trailing dot (`db.example.com.`) prevents `search` domains from being appended.
+
+**Recommendation:** when `dns_server` is empty and the name is fully qualified, end `dns_query_name` with a dot. Otherwise a wildcard record under a `search` domain can make a missing name look healthy, and a high `ndots` value (Kubernetes commonly uses 5) adds extra queries to the measured time. Keep `address` without the dot: it becomes the `target` metric label, so changing it creates new time series. Omit the dot for short names that rely on `search` domains.
 
 ### dns_expected (Result Match)
 

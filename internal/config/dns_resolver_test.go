@@ -86,6 +86,10 @@ func TestValidateDNSServer(t *testing.T) {
 		{"named_port", "127.0.0.1:domain", true, "1-65535"},
 		{"empty_port", "127.0.0.1:", true, "1-65535"},
 		{"ipv6_bracketed", "[2001:db8::1]:53", false, ""},
+		{"ipv6_zone_no_port", "fe80::1%eth0", false, ""},
+		{"ipv6_zone_bracketed", "[fe80::1%eth0]:53", false, ""},
+		{"ipv6_empty_zone", "fe80::1%", true, "must be an IP literal"},
+		{"ipv4_zone", "127.0.0.1%eth0", true, "must be an IP literal"},
 		{"hostname_with_port", "dns.google:53", true, "must be an IP literal"},
 		{"hostname_no_port", "dns.google", true, "must be an IP literal"},
 	}

@@ -1273,3 +1273,79 @@ func TestDNSProber_ExplicitServerIgnoresResolvConf(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSLookupSearch_StopsOnInconclusiveError(t *testing.T) {
+	const noReply = -1
+	const short, suffixed, other = "db.example.test.", "db.example.test.corp.test.", "db.example.test.lab.test."
+	for _, tc := range []struct {
+		name    string
+		ndots   int
+		rcodes  map[string]int // Names not listed have a CNAME record.
+		queried []string
+		errText string // Empty means success.
+	}{
+		{"SERVFAIL stops", 1, map[string]int{short: dns.RcodeServerFailure}, []string{short}, "SERVFAIL"},
+		{"REFUSED stops", 1, map[string]int{short: dns.RcodeRefused}, []string{short}, "REFUSED"},
+		{"timeout stops", 1, map[string]int{short: noReply}, []string{short}, "timeout"},
+		{"NXDOMAIN continues", 1, map[string]int{short: dns.RcodeNameError}, []string{short, suffixed}, ""},
+		{"NODATA continues", 1, map[string]int{short: dns.RcodeSuccess}, []string{short, suffixed}, ""},
+		{"configured name error preferred", 1, map[string]int{short: dns.RcodeNameError, suffixed: dns.RcodeServerFailure}, []string{short, suffixed}, "NXDOMAIN"},
+		{"error reported before configured name is tried", 5, map[string]int{suffixed: dns.RcodeNameError, other: dns.RcodeServerFailure}, []string{suffixed, other}, "SERVFAIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var queried []string
+			ready := make(chan struct{})
+			server := dns.Server{PacketConn: udp, NotifyStartedFunc: func() { close(ready) }}
+			server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+				q := req.Question[0]
+				mu.Lock()
+				queried = append(queried, q.Name)
+				mu.Unlock()
+				rcode, listed := tc.rcodes[q.Name]
+				if rcode == noReply {
+					return
+				}
+				reply := new(dns.Msg)
+				reply.SetRcode(req, rcode)
+				if !listed {
+					reply.Answer = []dns.RR{&dns.CNAME{
+						Hdr:    dns.RR_Header{Name: q.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET},
+						Target: "wildcard.test.",
+					}}
+				}
+				if err := w.WriteMsg(reply); err != nil {
+					t.Errorf("DNS reply: %v", err)
+				}
+			})
+			go func() {
+				if err := server.ActivateAndServe(); err != nil {
+					t.Errorf("serve DNS: %v", err)
+				}
+			}()
+			<-ready
+			t.Cleanup(func() { _ = server.Shutdown() })
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cfg := &dns.ClientConfig{Search: []string{"corp.test", "lab.test"}, Ndots: tc.ndots, Timeout: 1, Attempts: 1}
+			records, err := lookupDNSSearch(ctx, "db.example.test", dns.TypeCNAME, cfg, []string{udp.LocalAddr().String()}, "udp")
+			if tc.errText == "" {
+				if err != nil || len(records) != 1 || records[0] != "wildcard.test" {
+					t.Errorf("records=%v err=%v, want success", records, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.errText) {
+				t.Errorf("records=%v err=%v, want %s", records, err, tc.errText)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Join(queried, " ") != strings.Join(tc.queried, " ") {
+				t.Errorf("queried %v, want %v", queried, tc.queried)
+			}
+		})
+	}
+}
