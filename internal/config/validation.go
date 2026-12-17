@@ -751,19 +751,16 @@ func validateDNSServer(s string) error {
 	if s == "" {
 		return nil
 	}
-	candidate := s
-	host, _, err := net.SplitHostPort(candidate)
-	if err != nil {
-		// The DNS prober auto-appends :53 when SplitHostPort fails. Mirror
-		// that here so a bare IP literal validates the same way.
-		candidate = net.JoinHostPort(s, "53")
-		host, _, err = net.SplitHostPort(candidate)
-		if err != nil {
-			return fmt.Errorf("probe_opts.dns_server %q must be an IP literal (e.g. \"8.8.8.8:53\"), not a hostname. Hostnames require pre-resolution which contaminates probe_dns_resolve_seconds with two lookups instead of one. If you need to probe a named server, resolve its IP once (e.g. with `dig +short`) and configure that IP directly", s)
-		}
+	if net.ParseIP(s) != nil {
+		return nil // A bare IP uses port 53.
 	}
-	if net.ParseIP(host) == nil {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || net.ParseIP(host) == nil {
 		return fmt.Errorf("probe_opts.dns_server %q must be an IP literal (e.g. \"8.8.8.8:53\"), not a hostname. Hostnames require pre-resolution which contaminates probe_dns_resolve_seconds with two lookups instead of one. If you need to probe a named server, resolve its IP once (e.g. with `dig +short`) and configure that IP directly", s)
+	}
+	portNum, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || portNum == 0 {
+		return fmt.Errorf("probe_opts.dns_server %q port must be a number in range 1-65535", s)
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/leanovate/gopter v0.2.11
+	github.com/miekg/dns v1.1.74
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0

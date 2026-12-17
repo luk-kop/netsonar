@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"netsonar/internal/config"
+	"netsonar/internal/resolvconf"
 )
 
 type Severity string
@@ -289,7 +290,14 @@ func checkDNS(result *Result, env Env, targets []config.TargetConfig) {
 		return
 	}
 
-	nameservers := parseNameservers(string(data))
+	nameservers, invalid := resolvconf.Nameservers(string(data))
+	detail := strings.Join(nameservers, ", ")
+	if len(nameservers) == 0 {
+		detail = "none found"
+	}
+	if len(invalid) > 0 {
+		detail += "; invalid entries: " + strings.Join(invalid, ", ")
+	}
 	if len(nameservers) == 0 {
 		severity := Warn
 		hint := "All DNS targets configure dns_server; system resolver may be unused."
@@ -297,11 +305,15 @@ func checkDNS(result *Result, env Env, targets []config.TargetConfig) {
 			severity = Fail
 			hint = "Add nameservers to /etc/resolv.conf or set probe_opts.dns_server for DNS targets."
 		}
-		result.add("DNS", "resolv.conf nameservers", severity, "none found", hint)
+		result.add("DNS", "resolv.conf nameservers", severity, detail, hint)
 		return
 	}
 
-	result.add("DNS", "resolv.conf nameservers", Pass, strings.Join(nameservers, ", "), "")
+	if len(invalid) > 0 {
+		result.add("DNS", "resolv.conf nameservers", Warn, detail, "Fix the invalid nameserver entries in /etc/resolv.conf.")
+		return
+	}
+	result.add("DNS", "resolv.conf nameservers", Pass, detail, "")
 }
 
 func listenTCP(addr string) error {
@@ -337,21 +349,6 @@ func anyGIDInRange(gids []int, start, end int) bool {
 		}
 	}
 	return false
-}
-
-func parseNameservers(resolvConf string) []string {
-	var nameservers []string
-	for _, line := range strings.Split(resolvConf, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[0] == "nameserver" {
-			nameservers = append(nameservers, fields[1])
-		}
-	}
-	return nameservers
 }
 
 func countDNSTargets(targets []config.TargetConfig) (total int, withoutCustomServer int) {

@@ -583,13 +583,19 @@ If `dns_query_name` is omitted, the target's `address` is used as the query name
 
 ### dns_expected (Result Match)
 
-When `dns_expected` is set, the prober compares the actual DNS response against the expected values. The comparison is order-independent, case-insensitive, and strips trailing dots from CNAMEs.
+When `dns_expected` is set, the prober compares the actual DNS response against the expected values. The comparison is order-independent, case-insensitive, and strips trailing dots from CNAMEs. Equivalent IPv6 spellings match. A CNAME probe requires a CNAME record owned by the queried name and compares its immediate target. An address record alone cannot satisfy it.
 
 | Configuration | Behaviour |
 |---|---|
 | `dns_expected: []` (or omitted) | Probe succeeds if DNS returns at least one record. No result validation. `probe_dns_result_match` metric is not emitted. |
 | `dns_expected: ["10.0.1.5"]` | Probe succeeds only if DNS returns exactly `10.0.1.5` and nothing else. |
 | `dns_expected: ["10.0.1.5", "10.0.1.6"]` | Probe succeeds only if DNS returns exactly these two IPs (in any order) and nothing else. |
+
+For A and AAAA queries, a response containing only an alias can trigger a follow-up query for the target under the same probe deadline. The probe detects alias loops and follows at most 16 CNAME hops when processing DNS responses directly. These queries use TCP from the outset when `resolv.conf` specifies `options use-vc` (also `usevc` or `tcp`). Otherwise a truncated UDP reply triggers a TCP retry.
+
+The probe blocks DNS queries for names under `.onion`, including follow-up queries for alias targets.
+
+DNS lookup errors identify a missing name as `NXDOMAIN` and an existing name with no requested record as `NODATA`. Both fail the probe and leave `probe_dns_result_match` absent. An empty answer with a delegation (NS in the authority section) causes the probe to try the next configured resolver. If only delegations are returned, the error identifies the referral. An empty answer with a covering SOA is treated as `NODATA`, including when the authority section also contains NS records. A timeout is reported as a lookup error. With the system resolver, successful address lookups retain local host resolution. If an address lookup reports “not found”, the probe queries the configured system nameservers within the remaining timeout to distinguish the two negative responses.
 
 When validation is active, two metrics work together:
 
