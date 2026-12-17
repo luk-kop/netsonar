@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -27,6 +28,19 @@ type proxyTunnelResult struct {
 	conn        net.Conn
 	phases      map[string]time.Duration
 	connectResp proxyConnectResponse
+}
+
+// bufferedTunnelConn preserves tunnel bytes read alongside the CONNECT headers.
+type bufferedTunnelConn struct {
+	net.Conn
+	reader *bufio.Reader
+	readMu sync.Mutex // net.Conn permits concurrent reads.
+}
+
+func (c *bufferedTunnelConn) Read(p []byte) (int, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	return c.reader.Read(p)
 }
 
 // dialProxyTunnel dials proxyURL and issues HTTP CONNECT to tunnelDest.
@@ -108,25 +122,25 @@ func dialProxyTunnel(ctx context.Context, proxyURL *url.URL, tunnelDest string, 
 		return result, fmt.Errorf("writing CONNECT request: %s", err.Error())
 	}
 
-	resp, err := http.ReadResponse(bufio.NewReader(proxyConn), connectReq)
+	reader := bufio.NewReader(proxyConn)
+	resp, err := http.ReadResponse(reader, connectReq)
 	addObservedPhase(phases, PhaseProxyConnect, time.Now(), connectStart)
 	if err != nil {
 		return result, fmt.Errorf("reading CONNECT response: %s", err.Error())
 	}
 	result.connectResp = proxyConnectResponse{StatusCode: resp.StatusCode, Observed: true}
-	// Intentionally not draining resp.Body before Close:
-	// - On 200 OK the body is a CONNECT tunnel stream; draining would block
-	//   until ctx deadline and corrupt result.Duration.
-	// - On non-200 the body is typically short/empty and proxyConn is closed
-	//   by defer; there is no connection pool to return a clean conn to.
-	_ = resp.Body.Close()
-
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_ = resp.Body.Close()
 		return result, fmt.Errorf("proxy CONNECT returned status %d", resp.StatusCode)
 	}
 
+	// After a successful CONNECT every byte following the headers belongs to
+	// the tunnel. Closing an HTTP body here could drain part of that stream.
 	closeOnError = false
 	result.conn = proxyConn
+	if reader.Buffered() > 0 {
+		result.conn = &bufferedTunnelConn{Conn: proxyConn, reader: reader}
+	}
 	return result, nil
 }
 

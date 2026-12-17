@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,11 @@ import (
 // reads the CONNECT request, and responds with the given status code.
 // It returns the listener address and a cleanup function.
 func mockProxy(t *testing.T, statusCode int) (string, func()) {
+	t.Helper()
+	return mockProxyWithGreeting(t, statusCode, "")
+}
+
+func mockProxyWithGreeting(t *testing.T, statusCode int, greeting string) (string, func()) {
 	t.Helper()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -42,12 +49,32 @@ func mockProxy(t *testing.T, statusCode int) (string, func()) {
 
 				// Respond with the configured status code.
 				resp := fmt.Sprintf("HTTP/1.1 %d %s\r\n\r\n", statusCode, http.StatusText(statusCode))
-				_, _ = c.Write([]byte(resp))
+				_, _ = c.Write([]byte(resp + greeting))
 			}(conn)
 		}
 	}()
 
 	return ln.Addr().String(), func() { _ = ln.Close() }
+}
+
+func TestDialProxyTunnel_PreservesGreeting(t *testing.T) {
+	const greeting = "220 smtp.example ready\r\n"
+	addr, cleanup := mockProxyWithGreeting(t, http.StatusOK, greeting)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	proxyURL := &url.URL{Scheme: "http", Host: addr}
+	tunnel, err := dialProxyTunnel(ctx, proxyURL, "smtp.example:25", false, "", net.DefaultResolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tunnel.conn.Close() }()
+
+	got, err := io.ReadAll(tunnel.conn)
+	if err != nil || string(got) != greeting {
+		t.Fatalf("read tunnel greeting: got %q, err %v, want %q", got, err, greeting)
+	}
 }
 
 func mockAuthProxy(t *testing.T, expectedAuth string) (string, func()) {
