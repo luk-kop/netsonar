@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -406,13 +407,17 @@ func splitDialFamilies(dialTargets []string) (primary []string, fallback []strin
 
 	var ipv4Targets []string
 	var ipv6Targets []string
-	for _, target := range dialTargets {
+	var firstIsIPv6 bool
+	for i, target := range dialTargets {
 		host, _, err := net.SplitHostPort(target)
 		if err != nil {
 			ipv4Targets = append(ipv4Targets, target)
 			continue
 		}
-		if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		if ip, err := netip.ParseAddr(host); err == nil && ip.Unmap().Is6() {
+			if i == 0 {
+				firstIsIPv6 = true
+			}
 			ipv6Targets = append(ipv6Targets, target)
 			continue
 		}
@@ -423,11 +428,8 @@ func splitDialFamilies(dialTargets []string) (primary []string, fallback []strin
 		return dialTargets, nil
 	}
 
-	firstHost, _, err := net.SplitHostPort(dialTargets[0])
-	if err == nil {
-		if ip := net.ParseIP(firstHost); ip != nil && ip.To4() == nil {
-			return ipv6Targets, ipv4Targets
-		}
+	if firstIsIPv6 {
+		return ipv6Targets, ipv4Targets
 	}
 	return ipv4Targets, ipv6Targets
 }

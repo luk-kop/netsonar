@@ -121,6 +121,60 @@ func TestHTTPProber_ProxyRouting(t *testing.T) {
 	}
 }
 
+// TestHTTPProber_ProxyRequestBodyContentType verifies that the default
+// Content-Type never competes with a configured one, whatever its casing.
+// Each case repeats because the regression depended on map iteration order.
+func TestHTTPProber_ProxyRequestBodyContentType(t *testing.T) {
+	tests := []struct {
+		name    string
+		headers map[string]string
+		want    string
+	}{
+		{name: "default", want: "application/octet-stream"},
+		{name: "canonical", headers: map[string]string{"Content-Type": "application/json"}, want: "application/json"},
+		{name: "lowercase", headers: map[string]string{"content-type": "application/json"}, want: "application/json"},
+		{name: "lowercase empty", headers: map[string]string{"content-type": ""}, want: "application/octet-stream"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var observed atomic.Value
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				observed.Store(r.Header.Get("Content-Type"))
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer backend.Close()
+			proxy, _ := newRecordingForwardProxy(t, "")
+
+			target := config.TargetConfig{
+				Name:      "test-proxy-content-type",
+				Address:   backend.URL,
+				ProbeType: config.ProbeTypeHTTP,
+				Timeout:   5 * time.Second,
+				ProbeOpts: config.ProbeOptions{
+					Method:           http.MethodPost,
+					RequestBodyBytes: 16,
+					Headers:          tt.headers,
+				},
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), target.Timeout)
+			defer cancel()
+
+			prober := NewHTTPProber(false, true, testResolvedProxy(proxy.URL))
+			for range 30 {
+				result := prober.Probe(ctx, target)
+				if !result.Success {
+					t.Fatalf("expected Success=true, got false; error: %s", result.Error)
+				}
+				if got := observed.Load(); got != tt.want {
+					t.Fatalf("Content-Type = %q, want %q", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
 // TestHTTPProber_NoProxyDirect verifies that when proxy_name is empty,
 // the HTTP prober connects directly to the target (no proxy).
 func TestHTTPProber_NoProxyDirect(t *testing.T) {

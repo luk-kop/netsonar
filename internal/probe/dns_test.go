@@ -3,11 +3,18 @@ package probe
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 
 	"netsonar/internal/config"
 )
@@ -62,10 +69,14 @@ func buildTestDNSResponse(query []byte, records map[string][]testDNSAnswer) ([]b
 		return nil, err
 	}
 
-	answers := matchingTestDNSAnswers(records[strings.ToLower(name)], qtype)
+	rrs, exists := records[strings.ToLower(name)]
+	answers := matchingTestDNSAnswers(rrs, qtype)
 	response := make([]byte, 0, len(query)+len(answers)*32)
 	response = append(response, query[:2]...)
 	response = append(response, 0x81, 0x80)
+	if !exists {
+		response[3] |= 3 // NXDOMAIN; existing owners may have no matching records.
+	}
 	response = append(response, 0x00, 0x01)
 	response = appendUint16(response, uint16(len(answers)))
 	response = append(response, 0x00, 0x00)
@@ -959,3 +970,382 @@ func TestDNSProber_DurationAlwaysPositive(t *testing.T) {
 
 // Ensure fmt is used (for error formatting in test helpers if needed).
 var _ = fmt.Sprintf
+
+func TestDNSProber_ResponseSemantics(t *testing.T) {
+	server := startTestDNSServer(t, map[string][]testDNSAnswer{
+		"address.test": {{testDNSTypeA, "192.0.2.1"}},
+		"alias.test":   {{testDNSTypeCNAME, "address.test."}},
+		"ipv6.test":    {{testDNSTypeAAAA, "2001:db8::1"}},
+		"multi.test":   {{testDNSTypeA, "192.0.2.1"}, {testDNSTypeA, "192.0.2.2"}},
+	})
+	for _, tc := range []struct {
+		name, owner, qtype string
+		expected           []string
+		success, evaluated bool
+		errText            string
+	}{
+		{"address is not an alias", "address.test.", "CNAME", nil, false, false, "NODATA"},
+		{"alias owner", "alias.test.", "CNAME", []string{"ADDRESS.test"}, true, true, ""},
+		{"absent owner", "absent.test.", "A", []string{"192.0.2.1"}, false, false, "NXDOMAIN"},
+		{"absent record type", "address.test.", "AAAA", []string{"::1"}, false, false, "NODATA"},
+		{"equivalent IPv6", "ipv6.test.", "AAAA", []string{"2001:0db8:0:0:0:0:0:1"}, true, true, ""},
+		{"additional address", "multi.test.", "A", []string{"192.0.2.1"}, false, true, "mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := probeDNSForTest(t, config.TargetConfig{Timeout: time.Second, ProbeOpts: config.ProbeOptions{
+				DNSServer: server, DNSQueryName: tc.owner, DNSQueryType: tc.qtype, DNSExpectedResults: tc.expected,
+			}})
+			if result.Success != tc.success || result.DNSMatchEvaluated != tc.evaluated || result.DNSMatched != (tc.evaluated && tc.success) || !strings.Contains(result.Error, tc.errText) {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+		})
+	}
+}
+
+func TestDNSProber_TruncatedUDPResponseUsesTCP(t *testing.T) {
+	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	udp, err := net.ListenPacket("udp4", tcp.Addr().String())
+	if err != nil {
+		_ = tcp.Close()
+		t.Fatal(err)
+	}
+	handler := dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+		reply := new(dns.Msg)
+		reply.SetReply(req)
+		if w.LocalAddr().Network() == "udp" {
+			reply.Truncated = true
+		} else {
+			reply.Answer = []dns.RR{&dns.CNAME{
+				Hdr:    dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET},
+				Target: "backend.test.",
+			}}
+		}
+		if err := w.WriteMsg(reply); err != nil {
+			t.Errorf("reply to test DNS query: %v", err)
+		}
+	})
+	for _, server := range []*dns.Server{{PacketConn: udp}, {Listener: tcp}} {
+		ready := make(chan struct{})
+		server.Handler = handler
+		server.NotifyStartedFunc = func() { close(ready) }
+		go func() {
+			if err := server.ActivateAndServe(); err != nil {
+				t.Errorf("serve DNS: %v", err)
+			}
+		}()
+		<-ready
+		t.Cleanup(func() { _ = server.Shutdown() })
+	}
+	result := probeDNSForTest(t, config.TargetConfig{Timeout: time.Second, ProbeOpts: config.ProbeOptions{
+		DNSServer: tcp.Addr().String(), DNSQueryName: "alias.test.", DNSQueryType: "CNAME", DNSExpectedResults: []string{"backend.test"},
+	}})
+	if !result.Success || !result.DNSMatched {
+		t.Fatalf("expected alias from TCP response: %+v", result)
+	}
+}
+
+func TestDNSLookup_TCPOnlyAliasChain(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	server := dns.Server{Listener: ln, NotifyStartedFunc: func() { close(ready) }}
+	server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+		reply := new(dns.Msg)
+		reply.SetReply(req)
+		q := req.Question[0]
+		header := dns.RR_Header{Name: q.Name, Class: dns.ClassINET, Rrtype: dns.TypeCNAME}
+		switch q.Name {
+		case "app.test.":
+			reply.Answer = []dns.RR{&dns.CNAME{Hdr: header, Target: "backend.test."}}
+		case "backend.test.":
+			header.Rrtype = dns.TypeA
+			reply.Answer = []dns.RR{&dns.A{Hdr: header, A: net.IPv4(192, 0, 2, 1)}}
+		case "loop.test.":
+			reply.Answer = []dns.RR{&dns.CNAME{Hdr: header, Target: "cycle.test."}}
+		case "cycle.test.":
+			reply.Answer = []dns.RR{&dns.CNAME{Hdr: header, Target: "loop.test."}}
+		}
+		if err := w.WriteMsg(reply); err != nil {
+			t.Errorf("DNS reply: %v", err)
+		}
+	})
+	go func() {
+		if err := server.ActivateAndServe(); err != nil {
+			t.Errorf("serve DNS: %v", err)
+		}
+	}()
+	<-ready
+	t.Cleanup(func() { _ = server.Shutdown() })
+	network := dnsTransport("options ndots:2 use-vc # prefer stream transport")
+	cfg := &dns.ClientConfig{Timeout: 1, Attempts: 1}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	servers := []string{ln.Addr().String()}
+	records, err := lookupDNSCandidate(ctx, "app.test.", dns.TypeA, cfg, servers, network)
+	if err != nil || len(records) != 1 || records[0] != "192.0.2.1" {
+		t.Fatalf("TCP alias lookup: records=%v err=%v", records, err)
+	}
+	_, err = lookupDNSCandidate(ctx, "loop.test.", dns.TypeA, cfg, servers, network)
+	if err == nil || !strings.Contains(err.Error(), "CNAME loop") {
+		t.Fatalf("expected CNAME loop, got %v", err)
+	}
+}
+
+func TestDNSTransport_ResolverOptions(t *testing.T) {
+	for _, tc := range []struct{ config, want string }{
+		{"options ndots:2 use-vc", "tcp"}, {"options usevc", "tcp"}, {"options tcp", "tcp"},
+		{"options rotate # use-vc", "udp"}, {"search tcp", "udp"}, {"", "udp"},
+	} {
+		if got := dnsTransport(tc.config); got != tc.want {
+			t.Errorf("%q: got %s, want %s", tc.config, got, tc.want)
+		}
+	}
+}
+
+func TestDNSProber_OnionNamesStayOffWire(t *testing.T) {
+	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queries atomic.Int32
+	ready := make(chan struct{})
+	server := dns.Server{PacketConn: udp, NotifyStartedFunc: func() { close(ready) }}
+	server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+		queries.Add(1)
+		reply := new(dns.Msg)
+		reply.SetReply(req)
+		q := req.Question[0]
+		if q.Name != "alias.test." {
+			t.Errorf("unexpected query on wire: %s", q.Name)
+		} else {
+			reply.Answer = []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: q.Name, Class: dns.ClassINET, Rrtype: dns.TypeCNAME}, Target: "hidden.OnIoN."}}
+		}
+		if err := w.WriteMsg(reply); err != nil {
+			t.Errorf("DNS reply: %v", err)
+		}
+	})
+	go func() {
+		if err := server.ActivateAndServe(); err != nil {
+			t.Errorf("serve DNS: %v", err)
+		}
+	}()
+	<-ready
+	t.Cleanup(func() { _ = server.Shutdown() })
+	for _, tc := range []struct {
+		name, qtype string
+		count       int32
+	}{
+		{"hidden.onion", "A", 0}, {"hidden.ONION.", "AAAA", 0}, {"hidden.onion.", "CNAME", 0},
+		{`hidden.\111nion.`, "A", 0}, {"alias.test.", "A", 1},
+	} {
+		result := probeDNSForTest(t, config.TargetConfig{Timeout: time.Second, ProbeOpts: config.ProbeOptions{
+			DNSServer: udp.LocalAddr().String(), DNSQueryName: tc.name, DNSQueryType: tc.qtype,
+		}})
+		if result.Success || !strings.Contains(result.Error, "blocked") || queries.Load() != tc.count {
+			t.Fatalf("%s %s: err=%q, queries=%d, want blocked with %d queries", tc.name, tc.qtype, result.Error, queries.Load(), tc.count)
+		}
+	}
+}
+
+func TestDNSLookup_ReferralAndNegativeAnswer(t *testing.T) {
+	zone := "child.test."
+	name := "app." + zone
+	ns := &dns.NS{Hdr: dns.RR_Header{Name: zone, Rrtype: dns.TypeNS, Class: dns.ClassINET}, Ns: "ns.child.test."}
+	soa := &dns.SOA{Hdr: dns.RR_Header{Name: zone, Rrtype: dns.TypeSOA, Class: dns.ClassINET}, Ns: "ns.child.test.", Mbox: "hostmaster.child.test."}
+	address := &dns.A{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.IPv4(192, 0, 2, 1)}
+	start := func(answer, authority []dns.RR) (string, *atomic.Int32) {
+		pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := make(chan struct{})
+		var calls atomic.Int32
+		srv := dns.Server{PacketConn: pc, NotifyStartedFunc: func() { close(ready) }}
+		srv.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+			calls.Add(1)
+			resp := new(dns.Msg)
+			resp.SetReply(req)
+			resp.Answer, resp.Ns = answer, authority
+			if err := w.WriteMsg(resp); err != nil {
+				t.Errorf("write DNS reply: %v", err)
+			}
+		})
+		go func() {
+			if err := srv.ActivateAndServe(); err != nil {
+				t.Errorf("serve DNS: %v", err)
+			}
+		}()
+		<-ready
+		t.Cleanup(func() { _ = srv.Shutdown() })
+		return pc.LocalAddr().String(), &calls
+	}
+	referral, firstCalls := start(nil, []dns.RR{ns})
+	positive, secondCalls := start([]dns.RR{address}, nil)
+	negative, _ := start(nil, []dns.RR{ns, soa})
+	lookup := func(servers ...string) ([]string, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		return lookupDNSCandidate(ctx, name, dns.TypeA, &dns.ClientConfig{Timeout: 1, Attempts: 2}, servers, "udp")
+	}
+	got, err := lookup(referral, positive)
+	if err != nil || len(got) != 1 || got[0] != "192.0.2.1" {
+		t.Fatalf("after referral: %v, %v", got, err)
+	}
+	_, err = lookup(referral)
+	if err == nil || !strings.Contains(err.Error(), "DNS referral for "+zone) || firstCalls.Load() != 2 {
+		t.Fatalf("referral: err=%v total calls=%d", err, firstCalls.Load())
+	}
+	_, err = lookup(negative, positive)
+	if !errors.Is(err, errDNSNoData) || secondCalls.Load() != 1 {
+		t.Fatalf("negative answer: err=%v total calls to fallback=%d", err, secondCalls.Load())
+	}
+}
+
+func TestDNSProber_ExplicitServerIgnoresResolvConf(t *testing.T) {
+	original := systemResolvConf
+	t.Cleanup(func() { systemResolvConf = original })
+
+	var mu sync.Mutex
+	var queried []string
+	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	server := dns.Server{PacketConn: udp, NotifyStartedFunc: func() { close(ready) }}
+	// Only names under the search domain exist, as with a wildcard record.
+	server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+		q := req.Question[0]
+		mu.Lock()
+		queried = append(queried, q.Name)
+		mu.Unlock()
+		reply := new(dns.Msg)
+		reply.SetReply(req)
+		if strings.HasSuffix(q.Name, ".corp.test.") {
+			reply.Answer = []dns.RR{&dns.A{
+				Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET},
+				A:   net.IPv4(192, 0, 2, 1),
+			}}
+		} else {
+			reply.Rcode = dns.RcodeNameError
+		}
+		if err := w.WriteMsg(reply); err != nil {
+			t.Errorf("DNS reply: %v", err)
+		}
+	})
+	go func() {
+		if err := server.ActivateAndServe(); err != nil {
+			t.Errorf("serve DNS: %v", err)
+		}
+	}()
+	<-ready
+	t.Cleanup(func() { _ = server.Shutdown() })
+
+	// use-vc would fail here: the server listens on UDP only.
+	configPath := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(configPath, []byte("search corp.test\noptions ndots:5 use-vc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{configPath, filepath.Join(t.TempDir(), "missing")} {
+		systemResolvConf = path
+		for _, name := range []string{"intranet", "db.example.test", "db.example.test."} {
+			mu.Lock()
+			queried = nil
+			mu.Unlock()
+			result := probeDNSForTest(t, config.TargetConfig{
+				Name: "explicit-server", Address: name, ProbeType: config.ProbeTypeDNS,
+				Timeout:   2 * time.Second,
+				ProbeOpts: config.ProbeOptions{DNSServer: udp.LocalAddr().String()},
+			})
+			if result.Success || !strings.Contains(result.Error, "NXDOMAIN") {
+				t.Errorf("%s: success=%v error=%q, want NXDOMAIN", name, result.Success, result.Error)
+			}
+			mu.Lock()
+			if len(queried) != 1 || queried[0] != dns.Fqdn(name) {
+				t.Errorf("%s: queried %v, want only %s", name, queried, dns.Fqdn(name))
+			}
+			mu.Unlock()
+		}
+	}
+}
+
+func TestDNSLookupSearch_StopsOnInconclusiveError(t *testing.T) {
+	const noReply = -1
+	const short, suffixed, other = "db.example.test.", "db.example.test.corp.test.", "db.example.test.lab.test."
+	for _, tc := range []struct {
+		name    string
+		ndots   int
+		rcodes  map[string]int // Names not listed have a CNAME record.
+		queried []string
+		errText string // Empty means success.
+	}{
+		{"SERVFAIL stops", 1, map[string]int{short: dns.RcodeServerFailure}, []string{short}, "SERVFAIL"},
+		{"REFUSED stops", 1, map[string]int{short: dns.RcodeRefused}, []string{short}, "REFUSED"},
+		{"timeout stops", 1, map[string]int{short: noReply}, []string{short}, "timeout"},
+		{"NXDOMAIN continues", 1, map[string]int{short: dns.RcodeNameError}, []string{short, suffixed}, ""},
+		{"NODATA continues", 1, map[string]int{short: dns.RcodeSuccess}, []string{short, suffixed}, ""},
+		{"configured name error preferred", 1, map[string]int{short: dns.RcodeNameError, suffixed: dns.RcodeServerFailure}, []string{short, suffixed}, "NXDOMAIN"},
+		{"error reported before configured name is tried", 5, map[string]int{suffixed: dns.RcodeNameError, other: dns.RcodeServerFailure}, []string{suffixed, other}, "SERVFAIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var queried []string
+			ready := make(chan struct{})
+			server := dns.Server{PacketConn: udp, NotifyStartedFunc: func() { close(ready) }}
+			server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+				q := req.Question[0]
+				mu.Lock()
+				queried = append(queried, q.Name)
+				mu.Unlock()
+				rcode, listed := tc.rcodes[q.Name]
+				if rcode == noReply {
+					return
+				}
+				reply := new(dns.Msg)
+				reply.SetRcode(req, rcode)
+				if !listed {
+					reply.Answer = []dns.RR{&dns.CNAME{
+						Hdr:    dns.RR_Header{Name: q.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET},
+						Target: "wildcard.test.",
+					}}
+				}
+				if err := w.WriteMsg(reply); err != nil {
+					t.Errorf("DNS reply: %v", err)
+				}
+			})
+			go func() {
+				if err := server.ActivateAndServe(); err != nil {
+					t.Errorf("serve DNS: %v", err)
+				}
+			}()
+			<-ready
+			t.Cleanup(func() { _ = server.Shutdown() })
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cfg := &dns.ClientConfig{Search: []string{"corp.test", "lab.test"}, Ndots: tc.ndots, Timeout: 1, Attempts: 1}
+			records, err := lookupDNSSearch(ctx, "db.example.test", dns.TypeCNAME, cfg, []string{udp.LocalAddr().String()}, "udp")
+			if tc.errText == "" {
+				if err != nil || len(records) != 1 || records[0] != "wildcard.test" {
+					t.Errorf("records=%v err=%v, want success", records, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.errText) {
+				t.Errorf("records=%v err=%v, want %s", records, err, tc.errText)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Join(queried, " ") != strings.Join(tc.queried, " ") {
+				t.Errorf("queried %v, want %v", queried, tc.queried)
+			}
+		})
+	}
+}

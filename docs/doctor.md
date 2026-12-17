@@ -99,8 +99,9 @@ Runs only when the config contains at least one `dns` target.
 - **resolv.conf** / **resolv.conf nameservers** — reads `/etc/resolv.conf`
   and lists the configured nameservers. Severity depends on whether DNS
   targets rely on the system resolver:
-  - `PASS` when at least one nameserver is configured.
-  - `FAIL` when `/etc/resolv.conf` is missing or has no nameservers **and**
+  - `PASS` when at least one nameserver is configured and all entries are IP literals. IPv6 addresses may include a zone such as `fe80::1%eth0`.
+  - `WARN` for a mix of valid and invalid entries. The check lists the rejected entries and the usable addresses.
+  - `FAIL` when `/etc/resolv.conf` is missing or has no valid nameservers **and**
     one or more DNS targets do not set `probe_opts.dns_server`.
   - `WARN` when the same problem occurs but every DNS target sets
     `probe_opts.dns_server`, so the system resolver is unused.

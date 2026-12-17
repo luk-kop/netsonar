@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"golang.org/x/net/http/httpguts"
 
 	"netsonar/internal/proxyurl"
 )
@@ -381,6 +385,27 @@ func validateLabelName(k string) error {
 	return nil
 }
 
+// validateUniqueHeaderNames rejects header names that differ only by case.
+// HTTP header names are case-insensitive, so such entries would overwrite each
+// other in random map iteration order when the request is built.
+func validateUniqueHeaderNames(headers map[string]string) error {
+	names := make([]string, 0, len(headers))
+	for name := range headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	seen := make(map[string]string, len(names))
+	for _, name := range names {
+		key := http.CanonicalHeaderKey(name)
+		if prev, ok := seen[key]; ok {
+			return fmt.Errorf("headers contains duplicate names %q and %q (header names are case-insensitive)", prev, name)
+		}
+		seen[key] = name
+	}
+	return nil
+}
+
 // validateProbeOpts checks probe-type-specific option constraints.
 func validateProbeOpts(t *TargetConfig, proxies map[string]ProxyConfig) error {
 	if t.ProbeOpts.ResponseBodyLimitBytes < 0 {
@@ -406,6 +431,17 @@ func validateProbeOpts(t *TargetConfig, proxies map[string]ProxyConfig) error {
 	}
 	if len(t.ProbeOpts.Headers) > 0 && t.ProbeType != ProbeTypeHTTP && t.ProbeType != ProbeTypeHTTPBody {
 		return fmt.Errorf("target %q: headers is supported only for probe_type 'http' or 'http_body'", t.Name)
+	}
+	if len(t.ProbeOpts.SensitiveHeaders) > 0 && t.ProbeType != ProbeTypeHTTP && t.ProbeType != ProbeTypeHTTPBody {
+		return fmt.Errorf("target %q: sensitive_headers is supported only for probe_type 'http' or 'http_body'", t.Name)
+	}
+	for _, name := range t.ProbeOpts.SensitiveHeaders {
+		if !httpguts.ValidHeaderFieldName(name) {
+			return fmt.Errorf("target %q: sensitive_headers contains invalid header name %q", t.Name, name)
+		}
+	}
+	if err := validateUniqueHeaderNames(t.ProbeOpts.Headers); err != nil {
+		return fmt.Errorf("target %q: %w", t.Name, err)
 	}
 	if t.ProbeOpts.FollowRedirects && t.ProbeType != ProbeTypeHTTP && t.ProbeType != ProbeTypeHTTPBody {
 		return fmt.Errorf("target %q: follow_redirects is supported only for probe_type 'http' or 'http_body'", t.Name)
@@ -751,19 +787,20 @@ func validateDNSServer(s string) error {
 	if s == "" {
 		return nil
 	}
-	candidate := s
-	host, _, err := net.SplitHostPort(candidate)
-	if err != nil {
-		// The DNS prober auto-appends :53 when SplitHostPort fails. Mirror
-		// that here so a bare IP literal validates the same way.
-		candidate = net.JoinHostPort(s, "53")
-		host, _, err = net.SplitHostPort(candidate)
-		if err != nil {
-			return fmt.Errorf("probe_opts.dns_server %q must be an IP literal (e.g. \"8.8.8.8:53\"), not a hostname. Hostnames require pre-resolution which contaminates probe_dns_resolve_seconds with two lookups instead of one. If you need to probe a named server, resolve its IP once (e.g. with `dig +short`) and configure that IP directly", s)
-		}
+	// netip, unlike net.ParseIP, accepts IPv6 zones such as fe80::1%eth0.
+	if _, err := netip.ParseAddr(s); err == nil {
+		return nil // A bare IP uses port 53.
 	}
-	if net.ParseIP(host) == nil {
+	host, port, err := net.SplitHostPort(s)
+	if err == nil {
+		_, err = netip.ParseAddr(host)
+	}
+	if err != nil {
 		return fmt.Errorf("probe_opts.dns_server %q must be an IP literal (e.g. \"8.8.8.8:53\"), not a hostname. Hostnames require pre-resolution which contaminates probe_dns_resolve_seconds with two lookups instead of one. If you need to probe a named server, resolve its IP once (e.g. with `dig +short`) and configure that IP directly", s)
+	}
+	portNum, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || portNum == 0 {
+		return fmt.Errorf("probe_opts.dns_server %q port must be a number in range 1-65535", s)
 	}
 	return nil
 }

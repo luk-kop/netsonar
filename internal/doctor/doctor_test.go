@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"netsonar/internal/config"
 )
 
 func writeDoctorConfig(t *testing.T, yaml string) string {
@@ -389,6 +391,34 @@ targets:
 			}
 			if count != want {
 				t.Fatalf("timeout budget warnings = %d, want %d", count, want)
+			}
+		})
+	}
+}
+
+func TestDoctor_NameserverValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, custom string
+		want               Severity
+		details            []string
+	}{
+		{"valid", "nameserver 127.0.0.1\nnameserver fe80::1%eth0 # local", "", Pass, []string{"127.0.0.1", "fe80::1%eth0"}},
+		{"mixed", "nameserver not-an-ip\nnameserver 2001:db8::1", "", Warn, []string{"invalid entries: not-an-ip", "2001:db8::1"}},
+		{"invalid", "nameserver not-an-ip", "", Fail, []string{"invalid entries: not-an-ip"}},
+		{"invalid with override", "nameserver not-an-ip", "127.0.0.1:53", Warn, []string{"invalid entries: not-an-ip"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var result Result
+			env := Env{ReadFile: func(string) ([]byte, error) { return []byte(tc.file), nil }}
+			checkDNS(&result, env, []config.TargetConfig{{ProbeType: config.ProbeTypeDNS, ProbeOpts: config.ProbeOptions{DNSServer: tc.custom}}})
+			got := findCheck(result, "DNS", "resolv.conf nameservers")
+			if got == nil || got.Severity != tc.want {
+				t.Fatalf("check=%+v, want %s", got, tc.want)
+			}
+			for _, detail := range tc.details {
+				if !strings.Contains(got.Detail, detail) {
+					t.Errorf("missing %q in %q", detail, got.Detail)
+				}
 			}
 		})
 	}

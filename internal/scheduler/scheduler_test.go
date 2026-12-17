@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"netsonar/internal/config"
@@ -628,6 +629,37 @@ func TestReload_AddTarget(t *testing.T) {
 	}
 
 	s.Stop()
+}
+
+func TestReload_DeletesSeriesAfterLastWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		me := metrics.NewMetricsExporter(nil, metrics.ExporterOptions{})
+		s := New(me, nil)
+		target := logTestTarget()
+		ctx, cancel := context.WithCancel(t.Context())
+		entry := &probeEntry{target: target, cancel: cancel, done: make(chan struct{})}
+		s.probes[target.Name] = entry
+		reloaded := make(chan struct{})
+		go func() {
+			s.Reload(t.Context(), config.Config{})
+			close(reloaded)
+		}()
+		<-ctx.Done()
+		synctest.Wait() // Reload is waiting for the old worker.
+		// Model a Record call whose cancellation check preceded Reload.
+		me.Record(target, probe.ProbeResult{Success: true})
+		close(entry.done)
+		<-reloaded
+		families, err := me.Registry().Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			if family.GetName() == "probe_success" {
+				t.Fatal("removed worker's final sample survived reload")
+			}
+		}
+	})
 }
 
 func TestReload_RemoveTarget(t *testing.T) {

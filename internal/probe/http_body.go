@@ -91,7 +91,7 @@ func NewHTTPBodyProber(tlsSkipVerify bool, followRedirects bool, proxyCfg *confi
 
 // newClient builds the *http.Client used for a single probe invocation.
 // See HTTPProber.newClient for rationale; the contract is identical.
-func (p *HTTPBodyProber) newClient(dial tcpDialFunc) *http.Client {
+func (p *HTTPBodyProber) newClient(dial tcpDialFunc, sensitiveHeaders []string) *http.Client {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
 		Proxy:             nil,
@@ -104,12 +104,7 @@ func (p *HTTPBodyProber) newClient(dial tcpDialFunc) *http.Client {
 		Timeout:   0, // Enforced via context.
 	}
 
-	if !p.followRedirects {
-		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
-	}
-
+	client.CheckRedirect = redirectPolicy(p.followRedirects, sensitiveHeaders)
 	return client
 }
 
@@ -164,7 +159,7 @@ func (p *HTTPBodyProber) probeDirect(ctx context.Context, target config.TargetCo
 	timings := &httpTraceTimings{}
 
 	reqCtx := httptrace.WithClientTrace(ctx, timings.trace())
-	client := p.newClient(timings.tcpDialer(reqCtx, resolver))
+	client := p.newClient(timings.tcpDialer(reqCtx, resolver), target.ProbeOpts.SensitiveHeaders)
 	req, err := http.NewRequestWithContext(reqCtx, method, target.Address, nil)
 	if err != nil {
 		result.Error = fmt.Sprintf("creating request: %s", err.Error())
@@ -249,6 +244,7 @@ func (p *HTTPBodyProber) probeViaProxy(ctx context.Context, target config.Target
 	currentMethod := method
 	currentHeaders := target.ProbeOpts.Headers
 	resolver := resolverFor(target.DNSResolver)
+	initialURL := currentURL
 	hop := 0
 	for {
 		exchange = executeProxyHTTPExchange(ctx, p.proxyURL, currentURL, currentMethod, currentHeaders, nil, p.proxyTLSSkipVerify, p.tlsSkipVerify, p.proxyAuthHeader, resolver)
@@ -288,9 +284,12 @@ func (p *HTTPBodyProber) probeViaProxy(ctx context.Context, target config.Target
 		currentMethod, _, currentHeaders = redirectedRequest(
 			currentMethod,
 			exchange.resp.StatusCode,
-			target.ProbeOpts.Headers,
+			currentHeaders,
 			0,
 		)
+		if !redirectHeadersAllowed(initialURL, next) {
+			currentHeaders = stripSensitiveHeaders(currentHeaders, target.ProbeOpts.SensitiveHeaders)
+		}
 		currentURL = next
 		hop++
 	}

@@ -104,7 +104,7 @@ func NewHTTPProber(tlsSkipVerify bool, followRedirects bool, proxyCfg *config.Re
 // fresh dial per request anyway, so the additional Transport/Client
 // structs add only tens of bytes per probe and avoid every concurrency
 // hazard a shared Transport would create around per-target settings.
-func (p *HTTPProber) newClient(dial tcpDialFunc) *http.Client {
+func (p *HTTPProber) newClient(dial tcpDialFunc, sensitiveHeaders []string) *http.Client {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
 		Proxy:             nil,
@@ -118,12 +118,7 @@ func (p *HTTPProber) newClient(dial tcpDialFunc) *http.Client {
 		Timeout: 0,
 	}
 
-	if !p.followRedirects {
-		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
-	}
-
+	client.CheckRedirect = redirectPolicy(p.followRedirects, sensitiveHeaders)
 	return client
 }
 
@@ -173,7 +168,7 @@ func (p *HTTPProber) probeDirect(ctx context.Context, target config.TargetConfig
 		body = requestBodyReader(target.ProbeOpts.RequestBodyBytes)
 	}
 	reqCtx := httptrace.WithClientTrace(ctx, timings.trace())
-	client := p.newClient(timings.tcpDialer(reqCtx, resolver))
+	client := p.newClient(timings.tcpDialer(reqCtx, resolver), target.ProbeOpts.SensitiveHeaders)
 
 	req, err := http.NewRequestWithContext(
 		reqCtx,
@@ -283,14 +278,7 @@ func (p *HTTPProber) probeViaProxy(ctx context.Context, target config.TargetConf
 	var requestBody io.Reader
 	if target.ProbeOpts.RequestBodyBytes > 0 {
 		requestBody = requestBodyReader(target.ProbeOpts.RequestBodyBytes)
-		if headers == nil || headers["Content-Type"] == "" {
-			merged := make(map[string]string, len(headers)+1)
-			for k, v := range headers {
-				merged[k] = v
-			}
-			merged["Content-Type"] = "application/octet-stream"
-			headers = merged
-		}
+		headers = withDefaultContentType(headers)
 	}
 
 	var exchange proxyHTTPExchangeResult
@@ -298,6 +286,7 @@ func (p *HTTPProber) probeViaProxy(ctx context.Context, target config.TargetConf
 	currentHeaders := headers
 	currentBody := requestBody
 	resolver := resolverFor(target.DNSResolver)
+	initialURL := currentURL
 	hop := 0
 	for {
 		exchange = executeProxyHTTPExchange(ctx, p.proxyURL, currentURL, currentMethod, currentHeaders, currentBody, p.proxyTLSSkipVerify, p.tlsSkipVerify, p.proxyAuthHeader, resolver)
@@ -342,9 +331,12 @@ func (p *HTTPProber) probeViaProxy(ctx context.Context, target config.TargetConf
 		currentMethod, currentBody, currentHeaders = redirectedRequest(
 			currentMethod,
 			exchange.resp.StatusCode,
-			headers,
+			currentHeaders,
 			target.ProbeOpts.RequestBodyBytes,
 		)
+		if !redirectHeadersAllowed(initialURL, next) {
+			currentHeaders = stripSensitiveHeaders(currentHeaders, target.ProbeOpts.SensitiveHeaders)
+		}
 		currentURL = next
 		hop++
 	}
@@ -451,6 +443,26 @@ func redirectedRequest(
 		return currentMethod, nil, initialHeaders
 	}
 	return currentMethod, nil, initialHeaders
+}
+
+// withDefaultContentType returns headers with Content-Type defaulted to
+// application/octet-stream when it is missing or empty. Header names are
+// matched case-insensitively, and empty variants are dropped so that the
+// result never holds two spellings of Content-Type. The input map is not
+// modified.
+func withDefaultContentType(headers map[string]string) map[string]string {
+	out := make(map[string]string, len(headers)+1)
+	for k, v := range headers {
+		if http.CanonicalHeaderKey(k) == "Content-Type" {
+			if v != "" {
+				return headers
+			}
+			continue
+		}
+		out[k] = v
+	}
+	out["Content-Type"] = "application/octet-stream"
+	return out
 }
 
 // stripRequestBodyHeaders returns a copy of headers with body-specific

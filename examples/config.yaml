@@ -104,6 +104,8 @@ targets:
       # Optional custom request headers.
       # headers:
       #   X-Custom: "value"
+      # Additional header names to protect when following redirects.
+      # sensitive_headers: [X-API-Key]
       follow_redirects: false
       tls_emit_cert_metrics: true
       expected_status_codes: []
@@ -229,7 +231,8 @@ targets:
     probe_type: dns
     timeout: 5s
     probe_opts:
-      dns_query_name: "db-postgres.abcdefghijklmn.eu-central-1.rds.amazonaws.com"
+      # Trailing dot: query exactly this name, without resolv.conf search domains.
+      dns_query_name: "db-postgres.abcdefghijklmn.eu-central-1.rds.amazonaws.com."
       dns_query_type: A
     tags:
       service: rds-postgres

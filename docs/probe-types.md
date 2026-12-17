@@ -136,7 +136,8 @@ override.
 `dns_server` (under `probe_opts`, only for `probe_type: dns`) must be either:
 
 - empty (`""`) — meaning "use system resolver to perform the query", or
-- an IP literal (`"8.8.8.8:53"`, `"8.8.8.8"` — port `:53` is auto-appended)
+- an IP literal (`"8.8.8.8:53"`, `"8.8.8.8"` — port `:53` is auto-appended).
+  Link-local IPv6 addresses may include a zone (`"[fe80::1%eth0]:53"`)
 
 **Hostnames are rejected** to keep `probe_dns_resolve_seconds` measurements
 honest — see "DNS probe caveats" below.
@@ -316,6 +317,7 @@ Use `http_body` when response content must be validated.
 |-----------------------------|---------------------|---------------|----------------------------------------------------------------------------------------------------------------------|
 | `method`                    | string              | `GET`         | HTTP method. One of `GET`, `HEAD`, `POST`. Required to be `POST` when `request_body_bytes > 0`.                      |
 | `headers`                   | `map[string]string` | `{}`          | Custom request headers. Sent on every probe request.                                                                 |
+| `sensitive_headers` | list of strings | `[]` | Additional request header names to strip on redirects outside the initial domain, for example `[X-API-Key]`. Names are case-insensitive. |
 | `follow_redirects`          | bool                | `false`       | Follow 3xx redirects. When `false`, the redirect response is treated as the final response.                          |
 | `tls_skip_verify`           | bool                | `false`       | Skip TLS certificate verification on the **target** connection (HTTPS only). HTTPS proxy TLS verification is controlled by `proxies.<name>.tls_skip_verify`, not this target option. |
 | `tls_emit_cert_metrics`     | bool                | `false`       | Emit `probe_tls_cert_*` metrics for HTTPS targets. This does not affect TLS handshake, certificate verification, or `tls_handshake` phase metrics. |
@@ -323,6 +325,8 @@ Use `http_body` when response content must be validated.
 | `response_body_limit_bytes` | int                 | `0` (= 1 MiB) | Cap on response bytes read and discarded. `0` or omitted falls back to the 1 MiB built-in default.                   |
 | `request_body_bytes`        | int                 | `0`           | Generate an outbound request body of exactly this size. Requires `method: POST`. Capped at 16 MiB. See below.        |
 | `proxy_name`                 | string              | `""`          | Route the request through a named HTTP forward proxy from the top-level `proxies` registry. Configure Basic auth on the proxy entry. |
+
+For both `http` and `http_body`, direct and proxied requests can forward sensitive headers to the initial host and its subdomains, including across ports. After a redirect to any other host, the probe omits those headers for the rest of the chain, even on return to the initial host. The built-in list includes `Authorization`, `WWW-Authenticate`, `Cookie`, `Cookie2`, `Proxy-Authorization`, and `Proxy-Authenticate`. Add custom credential header names with `probe_opts.sensitive_headers`.
 
 ### request_body_bytes
 
@@ -422,11 +426,13 @@ ICMP probes are IPv4-only in the current implementation. Literal IPv6 addresses 
 
 ### Sizing `target.timeout` for multi-ping sequences
 
-The full ICMP probe takes at least `(ping_count - 1) × ping_interval + Σ RTT`
-wall-clock seconds. The probe's context deadline is shared across all pings in
-the sequence, so set `target.timeout` with comfortable headroom over this
-minimum. If the deadline fires mid-sequence, only the early echoes complete
-and `ICMPRepliesObserved` ends up below `ping_count`. This affects two
+After DNS resolution, the probe reserves time for the intervals between
+remaining requests that can fit before the deadline. It shares the remaining
+reply time equally among those requests and recalculates after each attempt.
+For example, with 5 s left, three pings, and a 1 s interval, the first reply
+has a 1 s budget. If it times out, the next request can still run. A single
+ping uses the entire remaining timeout. Packet loss uses the number of
+requests actually sent; one reply is sufficient for probe success. This affects two
 metrics, both of which use **current-observation semantics** (see
 [docs/metrics.md](./metrics.md)):
 
@@ -564,7 +570,7 @@ step where a resolver override could intervene.
   probe_type: dns
   timeout: 5s
   probe_opts:
-    dns_query_name: "rds-endpoint.eu-central-1.rds.amazonaws.com"
+    dns_query_name: "rds-endpoint.eu-central-1.rds.amazonaws.com."  # Trailing dot: skip search domains
     dns_query_type: A               # A, AAAA, or CNAME
     dns_server: ""                  # Custom resolver (optional, default: system resolver)
     dns_expected: []                # Expected IPs or CNAMEs (optional)
@@ -581,15 +587,25 @@ step where a resolver override could intervene.
 
 If `dns_query_name` is omitted, the target's `address` is used as the query name.
 
+When `dns_server` is set, the probe ignores `/etc/resolv.conf`. It queries the name exactly as configured, without appending `search` domains, so short names such as `intranet` must be written in full (`intranet.corp.local`). It makes up to 2 attempts with a 5-second timeout each, within the overall probe timeout, and starts with UDP. When `dns_server` is empty, the host's `search`, `ndots`, `attempts`, `timeout`, and `use-vc` settings apply. For lookups NetSonar sends directly (CNAME queries, and the follow-up query after a negative A/AAAA answer), the next `search` candidate is tried only after NXDOMAIN or NODATA; a timeout, SERVFAIL, or other error ends the probe. With an empty `dns_server`, a trailing dot (`db.example.com.`) prevents `search` domains from being appended.
+
+**Recommendation:** when `dns_server` is empty and the name is fully qualified, end `dns_query_name` with a dot. Otherwise a wildcard record under a `search` domain can make a missing name look healthy, and a high `ndots` value (Kubernetes commonly uses 5) adds extra queries to the measured time. Keep `address` without the dot: it becomes the `target` metric label, so changing it creates new time series. Omit the dot for short names that rely on `search` domains.
+
 ### dns_expected (Result Match)
 
-When `dns_expected` is set, the prober compares the actual DNS response against the expected values. The comparison is order-independent, case-insensitive, and strips trailing dots from CNAMEs.
+When `dns_expected` is set, the prober compares the actual DNS response against the expected values. The comparison is order-independent, case-insensitive, and strips trailing dots from CNAMEs. Equivalent IPv6 spellings match. A CNAME probe requires a CNAME record owned by the queried name and compares its immediate target. An address record alone cannot satisfy it.
 
 | Configuration | Behaviour |
 |---|---|
 | `dns_expected: []` (or omitted) | Probe succeeds if DNS returns at least one record. No result validation. `probe_dns_result_match` metric is not emitted. |
 | `dns_expected: ["10.0.1.5"]` | Probe succeeds only if DNS returns exactly `10.0.1.5` and nothing else. |
 | `dns_expected: ["10.0.1.5", "10.0.1.6"]` | Probe succeeds only if DNS returns exactly these two IPs (in any order) and nothing else. |
+
+For A and AAAA queries, a response containing only an alias can trigger a follow-up query for the target under the same probe deadline. The probe detects alias loops and follows at most 16 CNAME hops when processing DNS responses directly. Without `dns_server`, these queries use TCP from the outset when `resolv.conf` specifies `options use-vc` (also `usevc` or `tcp`). Otherwise a truncated UDP reply triggers a TCP retry.
+
+The probe blocks DNS queries for names under `.onion`, including follow-up queries for alias targets.
+
+DNS lookup errors identify a missing name as `NXDOMAIN` and an existing name with no requested record as `NODATA`. Both fail the probe and leave `probe_dns_result_match` absent. An empty answer with a delegation (NS in the authority section) causes the probe to try the next configured resolver. If only delegations are returned, the error identifies the referral. An empty answer with a covering SOA is treated as `NODATA`, including when the authority section also contains NS records. A timeout is reported as a lookup error. With the system resolver, successful address lookups retain local host resolution. If an address lookup reports “not found”, the probe queries the configured system nameservers within the remaining timeout to distinguish the two negative responses.
 
 When validation is active, two metrics work together:
 
@@ -787,6 +803,8 @@ Use `tls_cert` with `proxy_name` when:
 ```
 
 ### Interpreting Metrics for Proxy-Path HTTP Probes
+
+The probe reports the final HTTP status after informational responses such as `100 Continue` or `103 Early Hints`. A `101 Switching Protocols` ends the HTTP exchange. The first response byte still marks the end of the `ttfb` phase, even when it belongs to an informational response.
 
 When an `http` or `http_body` probe uses `proxy_name`, the phase timing metrics reflect the full proxy path. Phase emission depends on the combination of target URL scheme and proxy endpoint scheme. `tcp_connect` and `proxy_dial` are **mutually exclusive** per probe execution: direct probes emit `tcp_connect`, proxy-path probes emit `proxy_dial` instead. `dns_resolve` is **not** emitted for proxy-path `http`/`http_body` because proxy hostname resolution is included in `proxy_dial` and the target hostname is resolved by the proxy itself.
 
