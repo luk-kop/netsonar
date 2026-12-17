@@ -3,7 +3,9 @@ package probe
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"netsonar/internal/config"
@@ -434,4 +436,78 @@ func TestICMPProber_DefaultPingInterval(t *testing.T) {
 	if result.PacketLoss < 0.0 || result.PacketLoss > 1.0 {
 		t.Fatalf("expected PacketLoss in [0.0, 1.0], got %f", result.PacketLoss)
 	}
+}
+
+func TestICMPEchoSequence_LostFirstReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		result := runICMPEchoSequence(ctx, 3, time.Second, func(attempt context.Context, seq int) (time.Duration, bool, error) {
+			if seq == 0 {
+				<-attempt.Done()
+				return 0, true, attempt.Err()
+			}
+			time.Sleep(10 * time.Millisecond)
+			return 10 * time.Millisecond, true, nil
+		})
+		if !result.Success || result.ICMPRepliesObserved != 2 || result.PacketLoss != 1.0/3 || result.ICMPAvgRTT != 10*time.Millisecond {
+			t.Fatalf("unexpected result after losing first reply: %+v", result)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("sequence exhausted the probe deadline")
+		}
+	})
+}
+
+// silentEchoConn accepts writes and blocks reads on a pipe until closed.
+type silentEchoConn struct{ net.Conn }
+
+func (c silentEchoConn) WriteTo(p []byte, _ net.Addr) (int, error) { return len(p), nil }
+
+func (c silentEchoConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, err := c.Read(p)
+	return n, nil, err
+}
+
+func TestICMPConn_CancelDuringRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		client, peer := net.Pipe()
+		defer func() { _ = peer.Close() }()
+		done := make(chan ProbeResult, 1)
+		go func() {
+			done <- probeICMPConn(ctx, silentEchoConn{client}, &net.IPAddr{IP: net.IPv4(127, 0, 0, 1)}, 1, time.Second)
+		}()
+		synctest.Wait() // Read has blocked and the probe deadline is still an hour away.
+		start := time.Now()
+		cancel()
+		result := <-done
+		if time.Since(start) != 0 || result.Success || result.PacketLoss != 1 {
+			t.Fatalf("cancelled read took %v; result=%+v", time.Since(start), result)
+		}
+	})
+}
+
+func TestICMPAttemptContext_ReservesIntervalsThatFit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		for _, tc := range []struct {
+			count          int
+			interval, want time.Duration
+		}{
+			{3, time.Second, time.Second},
+			{5, 2 * time.Second, time.Second / 3},
+			{3, time.Duration(1<<63 - 1), 5 * time.Second},
+			{1, time.Second, 5 * time.Second},
+		} {
+			attempt, stop := icmpAttemptContext(ctx, tc.count, tc.interval)
+			d, ok := attempt.Deadline()
+			stop()
+			if !ok || time.Until(d) != tc.want {
+				t.Fatalf("count=%d interval=%v: got budget %v, want %v", tc.count, tc.interval, time.Until(d), tc.want)
+			}
+		}
+	})
 }

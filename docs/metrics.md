@@ -439,7 +439,7 @@ The `Total Probe Time` column in the "All Probes — Status Table" shows `probe_
 | `tls_cert` | tens–hundreds of ms | DNS + connect + TLS handshake |
 | `dns` | tens of ms | Single resolver lookup |
 | `proxy_connect` | tens–hundreds of ms | Proxy dial + TLS (optional) + CONNECT |
-| `icmp` | **seconds** | `ping_count × ping_interval` + per-echo RTTs (default `ping_interval = 1s`) |
+| `icmp` | **seconds** | inter-ping waits (up to `(ping_count - 1) × ping_interval`) plus DNS and time spent sending and waiting for echoes (default `ping_interval = 1s`) |
 | `mtu` | **seconds** | Sanity echo + step-down across `icmp_payload_sizes`, each size with up to `mtu_retries` attempts and `mtu_per_attempt_timeout` each (defaults: 3 retries, 2s per attempt) |
 
 Because TPT for `icmp` and `mtu` is dominated by configured intervals and retry budgets — not by network speed — it will be in the seconds range even for perfectly healthy targets. This is why the column is **not color-coded**: a multi-second TPT on ICMP/MTU is normal, and flagging it as "bad" would be misleading.
