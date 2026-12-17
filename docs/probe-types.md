@@ -317,6 +317,7 @@ Use `http_body` when response content must be validated.
 |-----------------------------|---------------------|---------------|----------------------------------------------------------------------------------------------------------------------|
 | `method`                    | string              | `GET`         | HTTP method. One of `GET`, `HEAD`, `POST`. Required to be `POST` when `request_body_bytes > 0`.                      |
 | `headers`                   | `map[string]string` | `{}`          | Custom request headers. Sent on every probe request.                                                                 |
+| `sensitive_headers` | list of strings | `[]` | Additional request header names to strip on redirects outside the initial domain, for example `[X-API-Key]`. Names are case-insensitive. |
 | `follow_redirects`          | bool                | `false`       | Follow 3xx redirects. When `false`, the redirect response is treated as the final response.                          |
 | `tls_skip_verify`           | bool                | `false`       | Skip TLS certificate verification on the **target** connection (HTTPS only). HTTPS proxy TLS verification is controlled by `proxies.<name>.tls_skip_verify`, not this target option. |
 | `tls_emit_cert_metrics`     | bool                | `false`       | Emit `probe_tls_cert_*` metrics for HTTPS targets. This does not affect TLS handshake, certificate verification, or `tls_handshake` phase metrics. |
@@ -324,6 +325,8 @@ Use `http_body` when response content must be validated.
 | `response_body_limit_bytes` | int                 | `0` (= 1 MiB) | Cap on response bytes read and discarded. `0` or omitted falls back to the 1 MiB built-in default.                   |
 | `request_body_bytes`        | int                 | `0`           | Generate an outbound request body of exactly this size. Requires `method: POST`. Capped at 16 MiB. See below.        |
 | `proxy_name`                 | string              | `""`          | Route the request through a named HTTP forward proxy from the top-level `proxies` registry. Configure Basic auth on the proxy entry. |
+
+For both `http` and `http_body`, direct and proxied requests can forward sensitive headers to the initial host and its subdomains, including across ports. After a redirect to any other host, the probe omits those headers for the rest of the chain, even on return to the initial host. The built-in list includes `Authorization`, `WWW-Authenticate`, `Cookie`, `Cookie2`, `Proxy-Authorization`, and `Proxy-Authenticate`. Add custom credential header names with `probe_opts.sensitive_headers`.
 
 ### request_body_bytes
 

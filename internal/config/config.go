@@ -225,6 +225,7 @@ type ProbeOptions struct {
 	// HTTP/HTTPS options
 	Method                          string            `yaml:"method"`
 	Headers                         map[string]string `yaml:"headers"`
+	SensitiveHeaders                []string          `yaml:"sensitive_headers" json:",omitempty"`
 	ExpectedStatusCodes             []int             `yaml:"expected_status_codes"`
 	ExpectedProxyConnectStatusCodes []int             `yaml:"expected_proxy_connect_status_codes"`
 	FollowRedirects                 bool              `yaml:"follow_redirects"`

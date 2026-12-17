@@ -179,8 +179,9 @@ func genProbeOptions(pt ProbeType) gopter.Gen {
 	case ProbeTypeHTTP, ProbeTypeHTTPBody:
 		return genHeaders().Map(func(h map[string]string) ProbeOptions {
 			return ProbeOptions{
-				Method:  "GET",
-				Headers: h,
+				Method:           "GET",
+				Headers:          h,
+				SensitiveHeaders: []string{"X-API-Key"},
 			}
 		})
 	case ProbeTypeICMP:
@@ -273,6 +274,9 @@ func genConfig() gopter.Gen {
 // versa) so that reflect.DeepEqual is not tripped by the nil-vs-empty
 // distinction that YAML round-tripping introduces.
 func normalizeProbeOptions(opts *ProbeOptions) {
+	if opts.SensitiveHeaders == nil {
+		opts.SensitiveHeaders = []string{}
+	}
 	if opts.Headers == nil {
 		opts.Headers = map[string]string{}
 	}

@@ -241,7 +241,7 @@ flowchart TD
 - For `http` and `http_body`, `method` must be one of: `GET`, `HEAD`, `POST`; an empty value defaults to `GET`
 - For `http` and `http_body`, `headers` may define custom request headers as string key/value pairs. Header names are case-insensitive, so names that differ only by case (e.g. `Content-Type` and `content-type`) are rejected as duplicates
 - For `http` and `http_body`, every `expected_status_codes` value must be a valid HTTP status code in the range `100`-`599`; an empty list accepts any response that completes according to the probe's body-read semantics
-- Non-empty HTTP request options are rejected on unsupported probe types: `method`, `headers`, `follow_redirects: true`, and non-empty `expected_status_codes` are supported only by `http` and `http_body`
+- Non-empty HTTP request options are rejected on unsupported probe types: `method`, `headers`, `sensitive_headers`, `follow_redirects: true`, and non-empty `expected_status_codes` are supported only by `http` and `http_body`
 - `tls_skip_verify: true` is supported only by `http`, `http_body`, and `tls_cert`
 - For `http`, `response_body_limit_bytes` must be >= 0. `0` or omitted uses the 1 MiB default; positive values set the capped response body read limit in bytes. Larger bodies do not fail the probe, and `probe_http_response_truncated` reports the truncation.
 - Large `response_body_limit_bytes` values are legal but increase bandwidth usage and can lengthen `probe_duration_seconds` and `probe_phase_duration_seconds{phase="transfer"}` for large responses.

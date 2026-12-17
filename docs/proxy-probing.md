@@ -254,6 +254,8 @@ proxies:
     url: "http://proxy.example.internal:8888"
 ```
 
+Proxied `http` and `http_body` probes apply the same redirect rules for sensitive request headers as direct probes. Set `probe_opts.sensitive_headers: [X-API-Key]` to protect an additional header. Credentials configured on the proxy entry continue to authenticate requests to that proxy.
+
 ### Test That a Proxy Can Reach an Endpoint
 
 ```yaml

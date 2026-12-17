@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 
+	"golang.org/x/net/http/httpguts"
+
 	"netsonar/internal/proxyurl"
 )
 
@@ -429,6 +431,14 @@ func validateProbeOpts(t *TargetConfig, proxies map[string]ProxyConfig) error {
 	}
 	if len(t.ProbeOpts.Headers) > 0 && t.ProbeType != ProbeTypeHTTP && t.ProbeType != ProbeTypeHTTPBody {
 		return fmt.Errorf("target %q: headers is supported only for probe_type 'http' or 'http_body'", t.Name)
+	}
+	if len(t.ProbeOpts.SensitiveHeaders) > 0 && t.ProbeType != ProbeTypeHTTP && t.ProbeType != ProbeTypeHTTPBody {
+		return fmt.Errorf("target %q: sensitive_headers is supported only for probe_type 'http' or 'http_body'", t.Name)
+	}
+	for _, name := range t.ProbeOpts.SensitiveHeaders {
+		if !httpguts.ValidHeaderFieldName(name) {
+			return fmt.Errorf("target %q: sensitive_headers contains invalid header name %q", t.Name, name)
+		}
 	}
 	if err := validateUniqueHeaderNames(t.ProbeOpts.Headers); err != nil {
 		return fmt.Errorf("target %q: %w", t.Name, err)

@@ -2236,6 +2236,20 @@ func TestLoadConfig_UnsupportedNonZeroProbeOptions(t *testing.T) {
 			want:      "headers",
 		},
 		{
+			name:      "sensitive headers on tcp",
+			probeType: "tcp",
+			address:   "example.com:443",
+			opts:      "      sensitive_headers: [X-API-Key]\n",
+			want:      "sensitive_headers",
+		},
+		{
+			name:      "invalid sensitive header name",
+			probeType: "http",
+			address:   "https://example.com",
+			opts:      "      sensitive_headers: ['X API Key']\n",
+			want:      "invalid header name",
+		},
+		{
 			name:      "follow redirects on tls cert",
 			probeType: "tls_cert",
 			address:   "example.com:443",
