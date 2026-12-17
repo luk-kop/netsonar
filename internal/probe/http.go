@@ -283,14 +283,7 @@ func (p *HTTPProber) probeViaProxy(ctx context.Context, target config.TargetConf
 	var requestBody io.Reader
 	if target.ProbeOpts.RequestBodyBytes > 0 {
 		requestBody = requestBodyReader(target.ProbeOpts.RequestBodyBytes)
-		if headers == nil || headers["Content-Type"] == "" {
-			merged := make(map[string]string, len(headers)+1)
-			for k, v := range headers {
-				merged[k] = v
-			}
-			merged["Content-Type"] = "application/octet-stream"
-			headers = merged
-		}
+		headers = withDefaultContentType(headers)
 	}
 
 	var exchange proxyHTTPExchangeResult
@@ -451,6 +444,26 @@ func redirectedRequest(
 		return currentMethod, nil, initialHeaders
 	}
 	return currentMethod, nil, initialHeaders
+}
+
+// withDefaultContentType returns headers with Content-Type defaulted to
+// application/octet-stream when it is missing or empty. Header names are
+// matched case-insensitively, and empty variants are dropped so that the
+// result never holds two spellings of Content-Type. The input map is not
+// modified.
+func withDefaultContentType(headers map[string]string) map[string]string {
+	out := make(map[string]string, len(headers)+1)
+	for k, v := range headers {
+		if http.CanonicalHeaderKey(k) == "Content-Type" {
+			if v != "" {
+				return headers
+			}
+			continue
+		}
+		out[k] = v
+	}
+	out["Content-Type"] = "application/octet-stream"
+	return out
 }
 
 // stripRequestBodyHeaders returns a copy of headers with body-specific

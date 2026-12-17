@@ -32,3 +32,7 @@ Use Conventional Commit subjects seen in history, such as `feat: add probe optio
 ## Security & Configuration
 
 Never commit real credentials, private keys, or production target data. The key under `lab/e2e/fake-targets/` is test-only. Validate configuration changes against `examples/config.yaml`, and run `make vulncheck` when dependencies or network-facing code change.
+
+## Git Safety for Agents
+
+Never create, delete, or rename branches, commit, or push without the user's explicit approval in the current conversation. Approval covers only the requested action: approval to commit is not approval to push. When work is ready, summarize the changes, propose a commit message, and wait.

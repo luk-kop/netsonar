@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -381,6 +382,27 @@ func validateLabelName(k string) error {
 	return nil
 }
 
+// validateUniqueHeaderNames rejects header names that differ only by case.
+// HTTP header names are case-insensitive, so such entries would overwrite each
+// other in random map iteration order when the request is built.
+func validateUniqueHeaderNames(headers map[string]string) error {
+	names := make([]string, 0, len(headers))
+	for name := range headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	seen := make(map[string]string, len(names))
+	for _, name := range names {
+		key := http.CanonicalHeaderKey(name)
+		if prev, ok := seen[key]; ok {
+			return fmt.Errorf("headers contains duplicate names %q and %q (header names are case-insensitive)", prev, name)
+		}
+		seen[key] = name
+	}
+	return nil
+}
+
 // validateProbeOpts checks probe-type-specific option constraints.
 func validateProbeOpts(t *TargetConfig, proxies map[string]ProxyConfig) error {
 	if t.ProbeOpts.ResponseBodyLimitBytes < 0 {
@@ -406,6 +428,9 @@ func validateProbeOpts(t *TargetConfig, proxies map[string]ProxyConfig) error {
 	}
 	if len(t.ProbeOpts.Headers) > 0 && t.ProbeType != ProbeTypeHTTP && t.ProbeType != ProbeTypeHTTPBody {
 		return fmt.Errorf("target %q: headers is supported only for probe_type 'http' or 'http_body'", t.Name)
+	}
+	if err := validateUniqueHeaderNames(t.ProbeOpts.Headers); err != nil {
+		return fmt.Errorf("target %q: %w", t.Name, err)
 	}
 	if t.ProbeOpts.FollowRedirects && t.ProbeType != ProbeTypeHTTP && t.ProbeType != ProbeTypeHTTPBody {
 		return fmt.Errorf("target %q: follow_redirects is supported only for probe_type 'http' or 'http_body'", t.Name)

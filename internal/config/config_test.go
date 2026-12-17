@@ -2314,6 +2314,56 @@ targets:
 	}
 }
 
+func TestLoadConfig_DuplicateHeaderNames(t *testing.T) {
+	const duplicate = "        Content-Type: application/json\n        content-type: text/plain\n"
+	const distinct = "        content-type: application/json\n        X-Test: value\n"
+	tests := []struct {
+		name      string
+		probeType string
+		headers   string
+		wantErr   bool
+	}{
+		{name: "http duplicate", probeType: "http", headers: duplicate, wantErr: true},
+		{name: "http_body duplicate", probeType: "http_body", headers: duplicate, wantErr: true},
+		{name: "http distinct", probeType: "http", headers: distinct},
+		{name: "http_body distinct", probeType: "http_body", headers: distinct},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bodyMatch := ""
+			if tt.probeType == "http_body" {
+				bodyMatch = "      body_match_string: ok\n"
+			}
+			yaml := fmt.Sprintf(`
+agent:
+  default_interval: 30s
+
+targets:
+  - name: "header-names"
+    address: "https://example.com"
+    probe_type: %s
+    timeout: 5s
+    probe_opts:
+%s      headers:
+%s`, tt.probeType, bodyMatch, tt.headers)
+			_, err := LoadConfig(writeConfigFile(t, yaml))
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected error for duplicate header names, got nil")
+			}
+			if want := `duplicate names "Content-Type" and "content-type"`; !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to contain %q", err.Error(), want)
+			}
+		})
+	}
+}
+
 func TestLoadConfig_UnsupportedZeroValueProbeOptionsAccepted(t *testing.T) {
 	yaml := `
 agent:

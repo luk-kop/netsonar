@@ -239,7 +239,7 @@ flowchart TD
 - For `dns`, `dns_server` must be empty or an IP literal (e.g. `8.8.8.8:53`, `[2001:db8::1]:53`, or bare IP `8.8.8.8` which auto-appends `:53`). An explicit port must be a decimal number from 1 to 65535. **Hostnames are rejected** at config load time — this is a breaking change vs earlier behavior; see [Resolver selection](probe-types.md#resolver-selection) for the rationale.
 - `agent.dns_resolver` and `target.dns_resolver` must be empty or an IP literal with port (`8.8.8.8:53`, `[2001:db8::1]:53`); hostnames and bare IPs without port are rejected. See [Resolver selection](probe-types.md#resolver-selection) for three-state semantics (omit / explicit `""` / value).
 - For `http` and `http_body`, `method` must be one of: `GET`, `HEAD`, `POST`; an empty value defaults to `GET`
-- For `http` and `http_body`, `headers` may define custom request headers as string key/value pairs
+- For `http` and `http_body`, `headers` may define custom request headers as string key/value pairs. Header names are case-insensitive, so names that differ only by case (e.g. `Content-Type` and `content-type`) are rejected as duplicates
 - For `http` and `http_body`, every `expected_status_codes` value must be a valid HTTP status code in the range `100`-`599`; an empty list accepts any response that completes according to the probe's body-read semantics
 - Non-empty HTTP request options are rejected on unsupported probe types: `method`, `headers`, `follow_redirects: true`, and non-empty `expected_status_codes` are supported only by `http` and `http_body`
 - `tls_skip_verify: true` is supported only by `http`, `http_body`, and `tls_cert`
