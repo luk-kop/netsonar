@@ -5,10 +5,33 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 )
+
+func TestSplitDialFamilies_ScopedIPv6(t *testing.T) {
+	const scoped = "[fe80::1%eth0]:443"
+	const ipv4 = "192.0.2.1:443"
+	const mapped = "[::ffff:192.0.2.2]:443"
+	for _, tc := range []struct {
+		name     string
+		targets  []string
+		primary  []string
+		fallback []string
+	}{
+		{"IPv6 first", []string{scoped, ipv4, mapped}, []string{scoped}, []string{ipv4, mapped}},
+		{"IPv4 first", []string{ipv4, scoped, mapped}, []string{ipv4, mapped}, []string{scoped}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary, fallback := splitDialFamilies(tc.targets)
+			if !slices.Equal(primary, tc.primary) || !slices.Equal(fallback, tc.fallback) {
+				t.Fatalf("got primary %v, fallback %v; want %v, %v", primary, fallback, tc.primary, tc.fallback)
+			}
+		})
+	}
+}
 
 func TestDialTCPHappyEyeballs_MultipleAddresses(t *testing.T) {
 	for _, tc := range []struct {
