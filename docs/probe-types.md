@@ -804,6 +804,8 @@ Use `tls_cert` with `proxy_name` when:
 
 ### Interpreting Metrics for Proxy-Path HTTP Probes
 
+The probe reports the final HTTP status after informational responses such as `100 Continue` or `103 Early Hints`. A `101 Switching Protocols` ends the HTTP exchange. The first response byte still marks the end of the `ttfb` phase, even when it belongs to an informational response.
+
 When an `http` or `http_body` probe uses `proxy_name`, the phase timing metrics reflect the full proxy path. Phase emission depends on the combination of target URL scheme and proxy endpoint scheme. `tcp_connect` and `proxy_dial` are **mutually exclusive** per probe execution: direct probes emit `tcp_connect`, proxy-path probes emit `proxy_dial` instead. `dns_resolve` is **not** emitted for proxy-path `http`/`http_body` because proxy hostname resolution is included in `proxy_dial` and the target hostname is resolved by the proxy itself.
 
 | Target URL  | Proxy endpoint scheme | Proxy Phases Emitted                                            | Target Phases Emitted |

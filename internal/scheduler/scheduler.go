@@ -118,12 +118,7 @@ func (s *Scheduler) Reload(ctx context.Context, cfg config.Config) {
 
 	toStop, toStart, unchanged := diffTargets(oldTargets, cfg.Targets)
 
-	// Stop removed and changed targets before starting replacements. This,
-	// together with executeProbe's post-probe parent-context check, prevents
-	// stale results from recreating deleted or changed target metrics.
-	//
-	// Collect done channels so we can wait for the old goroutines to fully
-	// exit before starting replacements, preventing overlapping probe traffic.
+	// Cancel all stopped workers before waiting for any one of them.
 	stoppedDone := make([]chan struct{}, 0, len(toStop))
 	for _, t := range toStop {
 		if entry, ok := s.probes[t.Name]; ok {
@@ -131,7 +126,6 @@ func (s *Scheduler) Reload(ctx context.Context, cfg config.Config) {
 			stoppedDone = append(stoppedDone, entry.done)
 			delete(s.probes, t.Name)
 		}
-		s.metrics.DeleteTarget(t)
 	}
 
 	// Wait for cancelled goroutines to exit before starting replacements.
@@ -139,6 +133,12 @@ func (s *Scheduler) Reload(ctx context.Context, cfg config.Config) {
 	// not blocked.
 	for _, done := range stoppedDone {
 		<-done
+	}
+
+	// A worker may already have passed the cancellation check before Record.
+	// Delete its series only after its last possible write.
+	for _, t := range toStop {
+		s.metrics.DeleteTarget(t)
 	}
 
 	// Start new and changed targets.

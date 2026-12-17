@@ -133,7 +133,7 @@ func setupProxyPlainConn(
 	if err != nil {
 		return nil, trace, fmt.Errorf("proxy dial: %s", err.Error())
 	}
-	conn := dial.conn
+	conn := proxyConnWithContext(ctx, dial.conn)
 	trace.setupEnd = dialEnd
 
 	if proxyURL.Scheme == "https" {
@@ -322,7 +322,7 @@ func executeProxyHTTPExchange(
 	// Ownership of resp.Body transfers to the caller via result.resp; the
 	// redirect loop and the final caller in http.go close it. bodyclose
 	// cannot follow that handoff through the struct field.
-	resp, err := http.ReadResponse(reader, req) //nolint:bodyclose
+	resp, err := readFinalProxyResponse(reader, req) //nolint:bodyclose
 	gotFirstByte := fbReader.firstByteTime
 	result.gotFirstByte = gotFirstByte
 	if err != nil {
@@ -336,7 +336,7 @@ func executeProxyHTTPExchange(
 	// the caller closes it. http.ReadResponse sets resp.Body to an
 	// io.Reader backed by the bufio.Reader; its Close() does not close
 	// our conn.
-	resp.Body = &connBackedBody{Reader: resp.Body, conn: conn}
+	resp.Body = &connBackedBody{ReadCloser: resp.Body, conn: conn}
 
 	// Propagate target TLS state so callers can extract peer certificates
 	// via resp.TLS exactly like on the direct path. http.ReadResponse
@@ -351,17 +351,30 @@ func executeProxyHTTPExchange(
 	return result
 }
 
-// connBackedBody wraps a response body and ensures the underlying
-// connection is closed when the body is closed.
+// readFinalProxyResponse skips informational responses on the same buffered
+// stream. A 101 switches protocols and ends the HTTP exchange.
+func readFinalProxyResponse(reader *bufio.Reader, req *http.Request) (*http.Response, error) {
+	for {
+		resp, err := http.ReadResponse(reader, req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode < 100 || resp.StatusCode >= 200 || resp.StatusCode == http.StatusSwitchingProtocols {
+			return resp, nil
+		}
+		_ = resp.Body.Close()
+	}
+}
+
+// connBackedBody owns a single-use connection. Closing it first interrupts
+// any attempt by the HTTP body to drain a truncated or streaming response.
 type connBackedBody struct {
-	io.Reader
+	io.ReadCloser
 	conn net.Conn
 }
 
 func (c *connBackedBody) Close() error {
-	// Close the underlying reader if it implements io.Closer.
-	if closer, ok := c.Reader.(io.Closer); ok {
-		_ = closer.Close()
-	}
-	return c.conn.Close()
+	err := c.conn.Close()
+	_ = c.ReadCloser.Close()
+	return err
 }

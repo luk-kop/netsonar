@@ -43,6 +43,21 @@ func (c *bufferedTunnelConn) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
 }
 
+// Tie the raw socket to the probe lifetime, including reads after CONNECT.
+type contextProxyConn struct {
+	net.Conn
+	stop func() bool
+}
+
+func proxyConnWithContext(ctx context.Context, conn net.Conn) net.Conn {
+	return &contextProxyConn{Conn: conn, stop: context.AfterFunc(ctx, func() { _ = conn.Close() })}
+}
+
+func (c *contextProxyConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
+
 // dialProxyTunnel dials proxyURL and issues HTTP CONNECT to tunnelDest.
 // On success it returns a byte-stream net.Conn to tunnelDest plus recorded
 // phases and the observed CONNECT response. On error it returns phases
@@ -69,7 +84,7 @@ func dialProxyTunnel(ctx context.Context, proxyURL *url.URL, tunnelDest string, 
 	if err != nil {
 		return result, fmt.Errorf("proxy dial: %s", err.Error())
 	}
-	proxyConn := dial.conn
+	proxyConn := proxyConnWithContext(ctx, dial.conn)
 
 	closeOnError := true
 	defer func() {
@@ -123,13 +138,14 @@ func dialProxyTunnel(ctx context.Context, proxyURL *url.URL, tunnelDest string, 
 	}
 
 	reader := bufio.NewReader(proxyConn)
-	resp, err := http.ReadResponse(reader, connectReq)
+	resp, err := readFinalProxyResponse(reader, connectReq)
 	addObservedPhase(phases, PhaseProxyConnect, time.Now(), connectStart)
 	if err != nil {
 		return result, fmt.Errorf("reading CONNECT response: %s", err.Error())
 	}
 	result.connectResp = proxyConnectResponse{StatusCode: resp.StatusCode, Observed: true}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_ = dial.conn.Close() // Discard any error body without draining the stream.
 		_ = resp.Body.Close()
 		return result, fmt.Errorf("proxy CONNECT returned status %d", resp.StatusCode)
 	}
