@@ -106,8 +106,10 @@ func genHeaders() gopter.Gen {
 			V string
 		}) map[string]string {
 			m := make(map[string]string, len(entries))
-			for _, e := range entries {
-				m[e.K] = e.V
+			for i, e := range entries {
+				// The index suffix keeps names unique case-insensitively,
+				// as config validation requires.
+				m[fmt.Sprintf("%s-%d", e.K, i)] = e.V
 			}
 			return m
 		})

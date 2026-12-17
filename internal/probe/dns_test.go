@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1200,5 +1203,73 @@ func TestDNSLookup_ReferralAndNegativeAnswer(t *testing.T) {
 	_, err = lookup(negative, positive)
 	if !errors.Is(err, errDNSNoData) || secondCalls.Load() != 1 {
 		t.Fatalf("negative answer: err=%v total calls to fallback=%d", err, secondCalls.Load())
+	}
+}
+
+func TestDNSProber_ExplicitServerIgnoresResolvConf(t *testing.T) {
+	original := systemResolvConf
+	t.Cleanup(func() { systemResolvConf = original })
+
+	var mu sync.Mutex
+	var queried []string
+	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	server := dns.Server{PacketConn: udp, NotifyStartedFunc: func() { close(ready) }}
+	// Only names under the search domain exist, as with a wildcard record.
+	server.Handler = dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
+		q := req.Question[0]
+		mu.Lock()
+		queried = append(queried, q.Name)
+		mu.Unlock()
+		reply := new(dns.Msg)
+		reply.SetReply(req)
+		if strings.HasSuffix(q.Name, ".corp.test.") {
+			reply.Answer = []dns.RR{&dns.A{
+				Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET},
+				A:   net.IPv4(192, 0, 2, 1),
+			}}
+		} else {
+			reply.Rcode = dns.RcodeNameError
+		}
+		if err := w.WriteMsg(reply); err != nil {
+			t.Errorf("DNS reply: %v", err)
+		}
+	})
+	go func() {
+		if err := server.ActivateAndServe(); err != nil {
+			t.Errorf("serve DNS: %v", err)
+		}
+	}()
+	<-ready
+	t.Cleanup(func() { _ = server.Shutdown() })
+
+	// use-vc would fail here: the server listens on UDP only.
+	configPath := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(configPath, []byte("search corp.test\noptions ndots:5 use-vc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{configPath, filepath.Join(t.TempDir(), "missing")} {
+		systemResolvConf = path
+		for _, name := range []string{"intranet", "db.example.test", "db.example.test."} {
+			mu.Lock()
+			queried = nil
+			mu.Unlock()
+			result := probeDNSForTest(t, config.TargetConfig{
+				Name: "explicit-server", Address: name, ProbeType: config.ProbeTypeDNS,
+				Timeout:   2 * time.Second,
+				ProbeOpts: config.ProbeOptions{DNSServer: udp.LocalAddr().String()},
+			})
+			if result.Success || !strings.Contains(result.Error, "NXDOMAIN") {
+				t.Errorf("%s: success=%v error=%q, want NXDOMAIN", name, result.Success, result.Error)
+			}
+			mu.Lock()
+			if len(queried) != 1 || queried[0] != dns.Fqdn(name) {
+				t.Errorf("%s: queried %v, want only %s", name, queried, dns.Fqdn(name))
+			}
+			mu.Unlock()
+		}
 	}
 }

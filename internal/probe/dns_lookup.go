@@ -22,6 +22,15 @@ var (
 	errDNSNameError = errors.New("NXDOMAIN")
 )
 
+// Tests override this path.
+var systemResolvConf = "/etc/resolv.conf"
+
+// Used with an explicit dns_server; they match the resolv.conf defaults.
+const (
+	defaultDNSAttempts       = 2
+	defaultDNSTimeoutSeconds = 5
+)
+
 // Check the final DNS label, including names with presentation-format escapes.
 func isOnionName(name string) bool {
 	if !strings.Contains(name, `\`) {
@@ -83,8 +92,18 @@ func resolveDNSRecords(ctx context.Context, server, name, queryType string) ([]s
 		return nil, fmt.Errorf("unsupported dns_query_type: %s", queryType)
 	}
 
-	data, err := os.ReadFile("/etc/resolv.conf")
-	if err != nil && server == "" {
+	if server != "" {
+		// An explicit server must not inherit host settings: search domains
+		// could turn a missing name into a success for a different one.
+		if _, _, err := net.SplitHostPort(server); err != nil {
+			server = net.JoinHostPort(server, "53")
+		}
+		cfg := &dns.ClientConfig{Attempts: defaultDNSAttempts, Timeout: defaultDNSTimeoutSeconds}
+		return lookupDNSCandidate(ctx, dns.Fqdn(name), qtype, cfg, []string{server}, "udp")
+	}
+
+	data, err := os.ReadFile(systemResolvConf)
+	if err != nil {
 		return nil, fmt.Errorf("read system DNS configuration: %w", err)
 	}
 	cfg, err := dns.ClientConfigFromReader(bytes.NewReader(data))
@@ -93,16 +112,9 @@ func resolveDNSRecords(ctx context.Context, server, name, queryType string) ([]s
 	}
 	network := dnsTransport(string(data))
 	var servers []string
-	if server != "" {
-		if _, _, err := net.SplitHostPort(server); err != nil {
-			server = net.JoinHostPort(server, "53")
-		}
-		servers = []string{server}
-	} else {
-		hosts, _ := resolvconf.Nameservers(string(data))
-		for _, host := range hosts {
-			servers = append(servers, net.JoinHostPort(host, cfg.Port))
-		}
+	hosts, _ := resolvconf.Nameservers(string(data))
+	for _, host := range hosts {
+		servers = append(servers, net.JoinHostPort(host, cfg.Port))
 	}
 	if len(servers) == 0 {
 		return nil, errors.New("no valid DNS nameservers configured")

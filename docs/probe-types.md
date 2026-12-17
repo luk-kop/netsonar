@@ -583,6 +583,8 @@ step where a resolver override could intervene.
 
 If `dns_query_name` is omitted, the target's `address` is used as the query name.
 
+When `dns_server` is set, the probe ignores `/etc/resolv.conf`. It queries the name exactly as configured, without appending `search` domains, so short names such as `intranet` must be written in full (`intranet.corp.local`). It makes up to 2 attempts with a 5-second timeout each, within the overall probe timeout, and starts with UDP. When `dns_server` is empty, the host's `search`, `ndots`, `attempts`, `timeout`, and `use-vc` settings apply. In that case a trailing dot (`db.example.com.`) prevents `search` domains from being appended.
+
 ### dns_expected (Result Match)
 
 When `dns_expected` is set, the prober compares the actual DNS response against the expected values. The comparison is order-independent, case-insensitive, and strips trailing dots from CNAMEs. Equivalent IPv6 spellings match. A CNAME probe requires a CNAME record owned by the queried name and compares its immediate target. An address record alone cannot satisfy it.
@@ -593,7 +595,7 @@ When `dns_expected` is set, the prober compares the actual DNS response against 
 | `dns_expected: ["10.0.1.5"]` | Probe succeeds only if DNS returns exactly `10.0.1.5` and nothing else. |
 | `dns_expected: ["10.0.1.5", "10.0.1.6"]` | Probe succeeds only if DNS returns exactly these two IPs (in any order) and nothing else. |
 
-For A and AAAA queries, a response containing only an alias can trigger a follow-up query for the target under the same probe deadline. The probe detects alias loops and follows at most 16 CNAME hops when processing DNS responses directly. These queries use TCP from the outset when `resolv.conf` specifies `options use-vc` (also `usevc` or `tcp`). Otherwise a truncated UDP reply triggers a TCP retry.
+For A and AAAA queries, a response containing only an alias can trigger a follow-up query for the target under the same probe deadline. The probe detects alias loops and follows at most 16 CNAME hops when processing DNS responses directly. Without `dns_server`, these queries use TCP from the outset when `resolv.conf` specifies `options use-vc` (also `usevc` or `tcp`). Otherwise a truncated UDP reply triggers a TCP retry.
 
 The probe blocks DNS queries for names under `.onion`, including follow-up queries for alias targets.
 
