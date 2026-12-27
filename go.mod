@@ -7,7 +7,7 @@ require (
 	github.com/miekg/dns v1.1.74
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/prometheus/common v0.74.0
+	github.com/prometheus/common v0.75.0
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
